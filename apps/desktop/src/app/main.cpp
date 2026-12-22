@@ -43,6 +43,9 @@
 #include "platform/instance_activation.h"
 #include "platform/single_instance.h"
 #include "rd_log.h"
+#if CROSSDESK_PORTABLE
+#include "portable/temporary_service.h"
+#endif
 #include "render.h"
 #if CROSSDESK_HAS_UPDATER
 #include "updater/update_platform.h"
@@ -310,6 +313,11 @@ static int RunApplication(int argc, char* argv[], bool login_launch) {
   }
 
 #ifdef _WIN32
+#if CROSSDESK_PORTABLE
+  const crossdesk::portable::TemporaryService temporary_service(
+      GetSiblingServiceExecutablePath().wstring());
+  if (!temporary_service.active())
+#endif
   TryStartManagedWindowsService();
 #endif
 

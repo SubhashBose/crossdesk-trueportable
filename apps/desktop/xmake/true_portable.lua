@@ -34,6 +34,12 @@ function setup_true_portable()
             add_defines("CROSSDESK_PORTABLE=1")
             add_includedirs("apps/desktop/src")
         target_end()
+
+        -- Lock screen and UAC access while running as administrator.
+        target("crossdesk")
+            add_defines("CROSSDESK_PORTABLE=1")
+            add_files("apps/desktop/src/portable/temporary_service.cpp")
+        target_end()
     end
 
     target("portable_vault_test")

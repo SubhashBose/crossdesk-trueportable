@@ -10,13 +10,17 @@ on:
 permissions:
   contents: read
 
+# Plain git instead of actions/checkout: every action needs an entry in the
+# generated actions.lock, which would conflict with upstream merges.
+env:
+  SOURCE: ${{ github.server_url }}/${{ github.repository }}
+
 jobs:
   check:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5.1.0
-        with:
-          persist-credentials: false
+      - name: Get the source
+        run: git init -q . && git fetch -q --depth 1 "$SOURCE" "$GITHUB_SHA" && git checkout -q FETCH_HEAD
       - name: Look for new storage outside the portable folder
         run: python3 scripts/check_portable_storage.py
       - name: Test the password vault
@@ -26,3 +30,17 @@ jobs:
             apps/desktop/src/portable/vault.cpp apps/desktop/src/common/private_file.cpp \
             apps/desktop/tests/portable_vault_test.cpp -lcrypto -o /tmp/portable_vault_test
           /tmp/portable_vault_test
+
+  temporary-service:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: cmd
+    steps:
+      - name: Get the source
+        run: git init -q . && git fetch -q --depth 1 "%SOURCE%" "%GITHUB_SHA%" && git checkout -q FETCH_HEAD
+      - name: Test the temporary service with the Windows service manager
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cl /nologo /std:c++20 /EHsc /W3 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /Iapps\desktop\tests\portable_stubs /Iapps\desktop\src /Iapps\desktop\src\platform\windows\service apps\desktop\src\portable\temporary_service.cpp apps\desktop\tests\portable_temporary_service_test.cpp /Fe:temporary_service_test.exe Advapi32.lib || exit /b 1
+          temporary_service_test.exe

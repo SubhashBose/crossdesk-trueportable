@@ -25,6 +25,9 @@ function main(portable)
     for _, file in ipairs({"credential_store_portable.cpp", "vault.cpp", "master_password_dialog.cpp"}) do
         check("desktop_credentials", file, portable)
     end
+    check("crossdesk", "temporary_service.cpp", portable)
+    assert(table.contains(table.wrap(targets.crossdesk:get("defines")), "CROSSDESK_PORTABLE=1") == portable,
+        "crossdesk: main.cpp must %sstart the temporary service", portable and "" or "not ")
     -- No other target may bring the replaced sources back.
     for name, target in pairs(targets) do
         for _, source in ipairs(target:sourcefiles()) do

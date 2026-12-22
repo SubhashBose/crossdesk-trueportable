@@ -30,12 +30,31 @@ type a password. Anyone who copies the folder can use them, so protect the
 folder, for example with BitLocker To Go. A password for a network proxy is
 stored in `data\` but works only on the computer where it was entered.
 
+## Lock screen and UAC prompts
+
+Windows shows these only to a system service. There are two ways to get one:
+
+| | Run as administrator | Settings > Lock Screen Service |
+| --- | --- | --- |
+| Service | Temporary | Permanent |
+| Admin prompt | At every launch | Once |
+| After CrossDesk exits | Removed | Stops, but stays registered |
+
+The temporary service is registered at launch and marked for removal right
+away, so Windows also removes it after a crash. After a power loss Windows
+removes it at the next startup. It works while a user is signed in, not
+after signing out.
+
+While it is active, Settings shows the service as installed. Using **Repair**
+there makes it permanent. A permanent service, or one that belongs to another
+copy of CrossDesk, is never replaced or removed.
+
 ## Still outside the folder
 
 - Received files go to the Desktop unless you choose another folder.
 - Temporary files for clipboard transfers and the privacy screen use `%TEMP%`.
-- The Lock Screen Service and the display and audio drivers are parts of
-  Windows, and are installed only when you use those features.
+- The permanent Lock Screen Service and the display and audio drivers are
+  registered in Windows, and only when you use those features.
 
 `CrossDesk-Portable-Cleanup.cmd` removes the service, registry values and old
 Credential Manager entries. Drivers must be removed in Windows.
