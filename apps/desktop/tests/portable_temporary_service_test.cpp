@@ -88,7 +88,9 @@ ServiceRegistrationState QueryCrossDeskServiceRegistration(const std::wstring& b
   if (!QueryServiceConfigW(service.handle, config, sizeof(buffer), &needed))
     return ServiceRegistrationState::query_failed;
   *ours = config->lpBinaryPathName == L"\"" + binary + L"\" --service";
-  return *ours ? ServiceRegistrationState::current : ServiceRegistrationState::repair_required;
+  // The application also reports a disabled service as broken.
+  return *ours && config->dwStartType != SERVICE_DISABLED ? ServiceRegistrationState::current
+                                                          : ServiceRegistrationState::repair_required;
 }
 
 bool InstallCrossDeskService(const std::wstring& binary, DWORD start_type) {
@@ -141,6 +143,7 @@ int wmain(int argc, wchar_t* argv[]) {
     return StartServiceCtrlDispatcherW(table) ? 0 : 1;
   }
   using crossdesk::portable::TemporaryService;
+  using crossdesk::portable::TemporaryServiceActive;
   wchar_t path[MAX_PATH];
   GetModuleFileNameW(nullptr, path, MAX_PATH);
   const std::wstring self = path;
@@ -150,7 +153,7 @@ int wmain(int argc, wchar_t* argv[]) {
   }
 
   administrator = false;
-  { TemporaryService service(self); Expect(!service.active() && !Exists(), "ordinary launch registers nothing"); }
+  { TemporaryService service(self); Expect(!service.active() && !TemporaryServiceActive() && !Exists(), "ordinary launch registers nothing"); }
   administrator = true;
   unattended = true;
   { TemporaryService service(self); Expect(!service.active() && !Exists(), "unattended host is left alone"); }
@@ -160,13 +163,15 @@ int wmain(int argc, wchar_t* argv[]) {
     TemporaryService service(self);
     Expect(service.active() && Running(), "administrator launch starts the service");
     bool ours = false;
-    Expect(crossdesk::QueryCrossDeskServiceRegistration(self, nullptr, nullptr, &ours) ==
-                   crossdesk::ServiceRegistrationState::current && ours,
-           "the window shows the service as installed");
+    const auto state =
+        crossdesk::QueryCrossDeskServiceRegistration(self, nullptr, nullptr, &ours);
+    std::printf("note    Windows reports the marked service as %s\n",
+                state == crossdesk::ServiceRegistrationState::current ? "enabled" : "disabled");
+    Expect(ours && TemporaryServiceActive(), "the window can tell it from a broken service");
     Sleep(500);
     Expect(Running(), "it keeps running although marked for removal");
   }
-  Expect(Gone(), "exit removes it");
+  Expect(Gone() && !TemporaryServiceActive(), "exit removes it");
 
   // A crash skips the destructor; the service then stops by itself.
   new TemporaryService(self);
@@ -189,6 +194,7 @@ int wmain(int argc, wchar_t* argv[]) {
     Expect(Gone() && crossdesk::InstallCrossDeskService(self, SERVICE_DEMAND_START) &&
                crossdesk::StartCrossDeskService(),
            "Settings can make it permanent meanwhile");
+    Expect(!TemporaryServiceActive(), "it then no longer counts as temporary");
   }
   Expect(Exists() && Running(), "exit keeps a permanent service");
   {

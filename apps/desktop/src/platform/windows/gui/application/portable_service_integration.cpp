@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <vector>
 
+#include "portable/temporary_service.h"
 #include "rd_log.h"
 #include "service_host.h"
 
@@ -109,6 +110,10 @@ void GuiApplication::CheckPortableWindowsService() {
       registration == ServiceRegistrationState::query_failed;
   if (registration == ServiceRegistrationState::query_failed) {
     LOG_WARN("Could not validate portable service registration, error={}", error);
+  }
+  if (portable::TemporaryServiceActive()) {
+    portable_service_installed_ = true;
+    portable_service_needs_repair_ = false;
   }
   // Suppressing an optional first-install prompt must never hide a broken
   // registration left behind by a portable upgrade.

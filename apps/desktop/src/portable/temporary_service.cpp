@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -14,6 +15,8 @@
 
 namespace crossdesk::portable {
 namespace {
+
+std::atomic<bool> started_temporary{false};
 
 constexpr DWORD kStopTimeoutMs = 5000;
 constexpr DWORD kRemovalTimeoutMs = 5000;
@@ -86,6 +89,7 @@ TemporaryService::TemporaryService(std::wstring service_executable)
   // Also after a failure, so that no half-configured service remains.
   const bool marked = MarkForDeletion();
   active_ = started && marked;
+  started_temporary = active_;
   if (active_) {
     LOG_INFO("Temporary service started; Windows removes it when CrossDesk exits");
   } else {
@@ -95,11 +99,14 @@ TemporaryService::TemporaryService(std::wstring service_executable)
 
 TemporaryService::~TemporaryService() {
   if (!active_) return;
+  started_temporary = false;
   platform::SingleInstanceGuard command;
   if (!Lock(command)) return;
   bool ours = false;
   Registration(executable_, ours);
   if (ours && MarkedForDeletion()) StopCrossDeskService(kStopTimeoutMs);
 }
+
+bool TemporaryServiceActive() { return started_temporary && MarkedForDeletion(); }
 
 }  // namespace crossdesk::portable

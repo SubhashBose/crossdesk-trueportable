@@ -30,6 +30,11 @@ class TemporaryService {
   bool active_ = false;
 };
 
+// Whether this run's temporary service is still the registered one. Windows
+// reports a service marked for deletion as disabled, which would otherwise
+// look like a broken registration that needs repair.
+bool TemporaryServiceActive();
+
 }  // namespace crossdesk::portable
 
 #endif
