@@ -25,6 +25,11 @@ function main(portable)
     for _, file in ipairs({"credential_store_portable.cpp", "vault.cpp", "master_password_dialog.cpp"}) do
         check("desktop_credentials", file, portable)
     end
+    -- Without it save_prompt.h supplies an empty function instead of the real one.
+    for _, name in ipairs({"desktop_credentials", "gui"}) do
+        assert(table.contains(table.wrap(targets[name]:get("defines")), "CROSSDESK_PORTABLE=1") == portable,
+            "%s: wrong save prompt variant", name)
+    end
     check("crossdesk", "temporary_service.cpp", portable)
     assert(table.contains(table.wrap(targets.crossdesk:get("defines")), "CROSSDESK_PORTABLE=1") == portable,
         "crossdesk: main.cpp must %sstart the temporary service", portable and "" or "not ")

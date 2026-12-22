@@ -18,6 +18,7 @@ function setup_true_portable()
             add_files("apps/desktop/src/portable/credential_store_portable.cpp",
                 "apps/desktop/src/portable/vault.cpp",
                 "apps/desktop/src/portable/master_password_dialog.cpp")
+            add_defines("CROSSDESK_PORTABLE=1")
             add_includedirs("apps/desktop/src")
             add_packages("nlohmann_json")
             add_deps("private_file", "path_manager")
