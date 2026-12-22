@@ -1,0 +1,98 @@
+name: True portable release
+
+# Publishes whatever the last "Build and Release" run produced, also when some
+# platforms failed. Start it by hand after the builds you need have finished.
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch whose last finished build is released."
+        required: false
+        default: "true-portable"
+      run_id:
+        description: "Release this build run instead (the number in its URL). Leave blank for the last one."
+        required: false
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: true-portable-release
+
+# Only the preinstalled GitHub CLI: every action would need an entry in the
+# generated actions.lock, which would conflict with upstream merges.
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BRANCH: ${{ inputs.branch }}
+      RUN_ID: ${{ inputs.run_id }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs
+    steps:
+      - name: Publish the build artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Build logs are artifacts too, but not something to release.
+          list_artifacts() {
+            gh api --paginate "repos/$GH_REPO/actions/runs/$1/artifacts?per_page=100" \
+              --jq '.artifacts[] | select(.expired | not) | .name | select(test("-log$|diagnostics") | not)'
+          }
+
+          run="$RUN_ID"
+          if [[ -n "$run" ]]; then
+            [[ "$run" =~ ^[0-9]+$ ]] || { echo "::error::run_id must be a number"; exit 1; }
+            artifacts=$(list_artifacts "$run")
+          else
+            artifacts=""
+            # A superseded run can be cancelled before it uploads anything.
+            for candidate in $(gh run list --workflow build.yml --branch "$BRANCH" --status completed \
+                --limit 20 --json databaseId --jq '.[].databaseId'); do
+              artifacts=$(list_artifacts "$candidate")
+              if [[ -n "$artifacts" ]]; then run="$candidate"; break; fi
+              echo "Run $candidate has no files, trying the one before it."
+            done
+          fi
+          [[ -n "$artifacts" ]] || { echo "::error::No finished build with files was found"; exit 1; }
+
+          read -r commit number < <(gh run view "$run" --json headSha,number --jq '"\(.headSha) \(.number)"')
+          version=$(grep -oE 'v[0-9]+(\.[0-9]+)+(-[0-9]+)+$' <<< "$artifacts" | sort | uniq -c | sort -rn | awk 'NR==1 {print $2}' || true)
+          # Never a plain v* tag: pushing one starts the upstream release job.
+          tag="true-portable-${version:-build}-$number"
+
+          mkdir -p files release
+          while IFS= read -r name; do
+            echo "Downloading $name"
+            gh run download "$run" --name "$name" --dir "files/$name" < /dev/null
+            mapfile -d '' -t found < <(find "files/$name" -type f -print0)
+            if (( ${#found[@]} == 1 )) && [[ ! -e "release/$(basename "${found[0]}")" ]]; then
+              mv "${found[0]}" release/
+            elif (( ${#found[@]} )); then
+              (cd "files/$name" && zip -qr "$GITHUB_WORKSPACE/release/$name.zip" .)
+            fi
+          done <<< "$artifacts"
+          [[ -n "$(ls release)" ]] || { echo "::error::The artifacts are empty"; exit 1; }
+          (cd release && sha256sum -- * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt .)
+
+          {
+            echo "Built from commit $commit in [build $number]($RUN_URL/$run)."
+            echo
+            echo "For Windows without installation, use the **win-x64-portable** ZIP."
+            echo "The files are not signed. Platforms that failed to build are missing."
+          } > notes.md
+
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "Updating the existing release $tag"
+            gh release upload "$tag" release/* --clobber
+          else
+            gh release create "$tag" release/* --target "$commit" --latest \
+              --title "CrossDesk True Portable ${version:-build $number}" --notes-file notes.md
+          fi
+          {
+            echo "### [$tag](${RUN_URL%/actions/runs}/releases/tag/$tag)"
+            echo '```'; cat release/SHA256SUMS.txt; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

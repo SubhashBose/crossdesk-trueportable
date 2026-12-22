@@ -59,6 +59,19 @@ copy of CrossDesk, is never replaced or removed.
 `CrossDesk-Portable-Cleanup.cmd` removes the service, registry values and old
 Credential Manager entries. Drivers must be removed in Windows.
 
+## Building and releasing
+
+1. In **Actions > Build and Release > Run workflow**, choose `true-portable`
+   and enter the hotfix number of the latest upstream release as the patch
+   number (`4` for `v1.7.13-4-...`). Without it, other devices report this
+   build as outdated.
+2. When the platforms you need have finished, run **True portable release**.
+   It publishes the files of the last finished build, whatever succeeded. To
+   release a build that is still running, enter the number from its URL.
+
+GitHub shows **Run workflow** only for workflows on the default branch, so
+make `true-portable` the default branch of the fork.
+
 ## Merging upstream
 
 ```sh
