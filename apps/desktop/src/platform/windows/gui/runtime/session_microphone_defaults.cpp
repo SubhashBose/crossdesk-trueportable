@@ -83,7 +83,7 @@ void SessionMicrophoneDefaults::Refresh() {
       restored = false;
   }
   if (restored) {
-    RegDeleteKeyValueW(HKEY_CURRENT_USER, kKey, kValue);
+    DeleteSnapshot(kValue);
     snapshot_ = {};
   }
 }

@@ -105,6 +105,7 @@ if (!(Test-Path -LiteralPath $vbCable -PathType Leaf)) { throw "Missing VB-CABLE
 if ($Portable) {
   $payload += $driverDir
   $payload += $vbCable
+  $payload += (Join-Path $scriptDir "CrossDesk-Portable-Cleanup.cmd")
   $archive = Join-Path $scriptDir "crossdesk-win-$Arch-portable-$normalizedVersion.zip"
   $temporary = Join-Path $scriptDir ("portable-" + [guid]::NewGuid() + ".zip")
   try {

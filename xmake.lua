@@ -135,6 +135,8 @@ if build_desktop then
     includes(path.join(source_dir, "deps/submodules"),
         path.join(source_dir, "deps/thirdparty"))
     setup_targets()
+    includes(path.join(source_dir, "apps/desktop/xmake/true_portable.lua"))
+    setup_true_portable()
 end
 
 if build_cli then

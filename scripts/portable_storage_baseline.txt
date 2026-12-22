@@ -1,0 +1,43 @@
+apps/desktop/resources/windows/install_vb_cable.ps1: $key = $machine.CreateSubKey('SOFTWARE\CrossDesk')
+apps/desktop/resources/windows/install_vb_cable.ps1: $marker = $key.CreateSubKey('VbCablePendingRestart', 'ReadWriteSubTree', 'Volatile')
+apps/desktop/src/common/credential_store.cpp: if (CredWriteW(&item, 0)) return true;
+apps/desktop/src/config_center/proxy_settings.cpp: if (!CryptProtectData(&input, L"CrossDesk proxy", nullptr, nullptr, nullptr,
+apps/desktop/src/gui/application/gui_application.cpp: directories.user_profile = platform::GetLogPath("CrossDesk");
+apps/desktop/src/gui/features/clipboard/clipboard_file_transfer.cpp: const auto temp = std::filesystem::temp_directory_path(ec);
+apps/desktop/src/path_manager/path_manager.cpp: return platform::GetCachePath(app_name_);
+apps/desktop/src/path_manager/path_manager.cpp: return platform::GetConfigPath(app_name_);
+apps/desktop/src/path_manager/path_manager.cpp: return platform::GetLogPath(app_name_);
+apps/desktop/src/platform/windows/autostart.cpp: Check(scheduler.folder->RegisterTaskDefinition(
+apps/desktop/src/platform/windows/autostart.cpp: HRESULT result = scheduler.folder->RegisterTaskDefinition(
+apps/desktop/src/platform/windows/autostart.cpp: const LONG opened = RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr, 0,
+apps/desktop/src/platform/windows/autostart.cpp: const LONG result = RegSetValueExW(
+apps/desktop/src/platform/windows/autostart.cpp: if (!Check(scheduler.folder->RegisterTask(
+apps/desktop/src/platform/windows/autostart.cpp: return folder->RegisterTask(name, xml.get(), TASK_UPDATE, empty, empty,
+apps/desktop/src/platform/windows/drop_directory.cpp: if (FAILED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &directory))) return {};
+apps/desktop/src/platform/windows/gui/runtime/audio_endpoint_defaults.h: return RegSetKeyValueW(HKEY_CURRENT_USER, kKey, name, REG_MULTI_SZ, data.c_str(),
+apps/desktop/src/platform/windows/path_backend.cpp: if (FAILED(SHGetKnownFolderPath(id, 0, nullptr, &value))) return {};
+apps/desktop/src/platform/windows/path_backend.cpp: return GetKnownFolder(FOLDERID_LocalAppData) / app_name / "cache";
+apps/desktop/src/platform/windows/path_backend.cpp: return GetKnownFolder(FOLDERID_LocalAppData) / app_name / "logs";
+apps/desktop/src/platform/windows/path_backend.cpp: return GetKnownFolder(FOLDERID_RoamingAppData) / app_name;
+apps/desktop/src/platform/windows/privacy/privacy_band_guard.cpp: !GetTempPathW(MAX_PATH, temporary) || FAILED(CoCreateGuid(&guid)) ||
+apps/desktop/src/platform/windows/service/service_host.cpp: LONG result = RegCreateKeyExW(HKEY_LOCAL_MACHINE, kPolicyKey, 0, nullptr, 0,
+apps/desktop/src/platform/windows/service/service_host.cpp: result = RegSetValueExW(key, L"SoftwareSASGeneration", 0, REG_DWORD,
+apps/desktop/src/platform/windows/service/service_host.cpp: result = RegSetValueExW(key, L"SoftwareSASGeneration", 0, REG_DWORD,
+apps/desktop/src/platform/windows/service/service_host.cpp: service.reset(CreateServiceW(
+apps/desktop/src/platform/windows/service/session_helper_main.cpp: if (initialize(crossdesk::platform::GetLogPath("CrossDesk") /
+apps/desktop/src/platform/windows/service/unattended_config.cpp: KnownFolder(FOLDERID_LocalAppData), KnownFolder(FOLDERID_RoamingAppData)};
+apps/desktop/src/platform/windows/service/unattended_config.cpp: const auto base = KnownFolder(FOLDERID_LocalAppData);
+apps/desktop/src/platform/windows/service/unattended_config.cpp: const auto base = KnownFolder(FOLDERID_ProgramData);
+apps/desktop/src/platform/windows/service/unattended_config.cpp: const auto windows = KnownFolder(FOLDERID_Windows);
+apps/desktop/src/platform/windows/service/unattended_config.cpp: if (FAILED(SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, nullptr, &value)))
+apps/desktop/src/platform/windows/service/unattended_config.cpp: if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, kRegistryKey, 0, nullptr, 0,
+apps/desktop/src/platform/windows/service/unattended_config.cpp: return RegSetValueExW(key, name, 0, REG_DWORD,
+apps/desktop/src/platform/windows/updater/update_platform.cpp: if (FAILED(SHGetKnownFolderPath(IsPrivileged() ? FOLDERID_ProgramData : FOLDERID_LocalAppData,
+apps/desktop/src/platform/windows/virtual_display/usbmmidd_virtual_display.cpp: RegSetValueExW(key, kRememberedModeValue, 0, REG_BINARY,
+apps/desktop/src/platform/windows/virtual_display/usbmmidd_virtual_display.cpp: const LONG open = RegCreateKeyExW(
+apps/desktop/src/platform/windows/virtual_display/usbmmidd_virtual_display.cpp: const LONG set = RegSetValueExW(key, kUsbmmiddInstallMarkerValue, 0, REG_DWORD,
+apps/desktop/src/platform/windows/virtual_display/usbmmidd_virtual_display.cpp: if (RegCreateKeyExW(root, kUsbmmiddInstallMarkerKey, 0, nullptr, 0,
+apps/desktop/src/platform/windows/virtual_display/usbmmidd_virtual_display.cpp: result = RegSetValueExW(key, free_slot.c_str(), 0, REG_SZ,
+apps/desktop/src/tools/file_transfer.cpp: const auto desktop_path = platform::GetCachePath("CrossDesk") / "Received Files";
+apps/desktop/src/tools/file_transfer.cpp: const wchar_t* home_env = _wgetenv(L"USERPROFILE");
+libs/controller/src/file_browser.cpp: const auto* home = _wgetenv(L"USERPROFILE");

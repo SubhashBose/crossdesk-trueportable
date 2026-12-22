@@ -25,6 +25,9 @@
 
 #include "rd_log.h"
 #include "../screen_capturer/display_presence.h"
+#if CROSSDESK_PORTABLE
+#include "portable/state_file.h"
+#endif
 
 namespace crossdesk {
 
@@ -268,6 +271,12 @@ RememberedDisplayMode last_observed_mode;
 
 RememberedDisplayMode ReadRememberedMode(HKEY root) {
   RememberedDisplayMode saved;
+#if CROSSDESK_PORTABLE  // One file replaces both hives.
+  const auto data = crossdesk::portable::state::Read(kRememberedModeValue);
+  if (data.size() != sizeof(saved)) return {};
+  std::memcpy(&saved, data.data(), sizeof(saved));
+  return ValidDisplayMode(saved.mode) ? saved : RememberedDisplayMode{};
+#endif
   DWORD size = sizeof(saved);
   if (RegGetValueW(root, kUsbmmiddInstallMarkerKey, kRememberedModeValue,
                    RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY, nullptr, &saved,
@@ -296,6 +305,10 @@ RememberedDisplayMode ReadRememberedMode(HKEY root) {
 }
 
 void SaveRememberedMode(HKEY root, const RememberedDisplayMode& record) {
+#if CROSSDESK_PORTABLE
+  crossdesk::portable::state::Write(kRememberedModeValue, &record, sizeof(record));
+  return;
+#endif
   HKEY key = nullptr;
   if (RegCreateKeyExW(root, kUsbmmiddInstallMarkerKey, 0, nullptr, 0,
                       KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &key,

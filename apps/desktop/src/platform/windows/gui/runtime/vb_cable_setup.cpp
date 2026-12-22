@@ -193,7 +193,7 @@ void RecoverVbCablePlaybackDefaults() {
   if (captured <= now && captured > now - kMaxSnapshotAge &&
       !RestorePlaybackDefaults(before, false))
     return;
-  RegDeleteKeyValueW(HKEY_CURRENT_USER, kKey, kPlaybackValue);
+  DeleteSnapshot(kPlaybackValue);
 }
 
 bool VbCableRestartPending() {

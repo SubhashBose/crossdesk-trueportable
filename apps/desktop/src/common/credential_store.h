@@ -30,7 +30,7 @@ struct Secret {
 class ScopedAccess {
  public:
   enum class Mode { Normal, Background, SelectedConnection };
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(_WIN32)  // Windows: used by the portable vault.
   explicit ScopedAccess(Mode mode) : previous_(current_) {
     if (current_ != Mode::Background) current_ = mode;
   }

@@ -19,6 +19,9 @@
 #include <vector>
 
 #include "../../vb_cable_endpoint.h"
+#if CROSSDESK_PORTABLE
+#include "portable/state_file.h"
+#endif
 
 namespace crossdesk::audio_defaults {
 
@@ -88,12 +91,31 @@ inline bool SaveSnapshot(PCWSTR name, const Snapshot& snapshot) {
     data.append(id);
     data.push_back(L'\0');
   }
+#if CROSSDESK_PORTABLE
+  return portable::state::Write(name, data.c_str(), (data.size() + 1) * sizeof(wchar_t));
+#else
   return RegSetKeyValueW(HKEY_CURRENT_USER, kKey, name, REG_MULTI_SZ, data.c_str(),
                          static_cast<DWORD>((data.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+#endif
+}
+
+inline void DeleteSnapshot(PCWSTR name) {
+#if CROSSDESK_PORTABLE
+  portable::state::Remove(name);
+#else
+  RegDeleteKeyValueW(HKEY_CURRENT_USER, kKey, name);
+#endif
 }
 
 inline Snapshot ReadSnapshot(PCWSTR name) {
   DWORD size = 0;
+#if CROSSDESK_PORTABLE
+  const auto saved = portable::state::Read(name);
+  if (saved.size() < sizeof(wchar_t) || saved.size() > 128 * 1024) return {};
+  size = static_cast<DWORD>(saved.size());
+  std::vector<wchar_t> data(size / sizeof(wchar_t) + 1);
+  saved.copy(reinterpret_cast<char*>(data.data()), size);
+#else
   if (RegGetValueW(HKEY_CURRENT_USER, kKey, name, RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &size) !=
           ERROR_SUCCESS ||
       size < sizeof(wchar_t) || size > 128 * 1024)
@@ -102,6 +124,7 @@ inline Snapshot ReadSnapshot(PCWSTR name) {
   if (RegGetValueW(HKEY_CURRENT_USER, kKey, name, RRF_RT_REG_MULTI_SZ, nullptr, data.data(),
                    &size) != ERROR_SUCCESS)
     return {};
+#endif
   std::wstring_view remaining(data.data(), size / sizeof(wchar_t));
   Snapshot result;
   for (auto& id : result) {
