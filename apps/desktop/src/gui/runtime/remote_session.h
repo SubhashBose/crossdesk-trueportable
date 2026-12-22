@@ -39,6 +39,7 @@
 #include "cursor_presentation.h"
 #include "cursor_image.h"
 #include "minirtc.h"
+#include "portable/save_prompt.h"
 #include "rendering/video_latency.h"
 #include "runtime/net_traffic_stats_cache.h"
 #include "runtime/received_video_stats.h"
@@ -125,7 +126,9 @@ struct RemoteSession {
         audio_capture_button_pressed_(!mode.background),
         view_only_(mode.view_only),
         control_mouse_(!mode.background && !mode.view_only),
-        stream_window_open_(!mode.background) {}
+        stream_window_open_(!mode.background) {
+    if (!mode.background && !mode.recovery_from) portable::AllowSavePrompt();
+  }
 
   // UI-owned. Only this Join's replacement may inherit its stream window.
   uint64_t recovery_from_ = 0;

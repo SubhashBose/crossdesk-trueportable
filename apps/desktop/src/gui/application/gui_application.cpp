@@ -3070,6 +3070,7 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
         [&](const auto& entry) {
           return entry.second.remote_id == remote_id && entry.second.controller_id.empty();
         });
+    portable::AllowSavePrompt();
     if (!thumbnail_ || row == recent_connections_.end())
       return error("无法保存密码，请检查系统凭据库后重试。");
     if (blank && (!lock_screen || row->second.platform != HostPlatform::Windows))

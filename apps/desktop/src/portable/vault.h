@@ -11,6 +11,8 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <string>
 
 namespace crossdesk::portable {
@@ -38,7 +40,10 @@ class Vault {
               std::chrono::milliseconds quiet);
   // Never blocks on the user. While locked, the value is kept in memory and
   // written after the master password is entered, or dropped if it is not.
+  // A dropped entry then reports locked until AllowSavePrompt.
   Status Save(const std::string& target, const std::string& value);
+  // The user started something new: a declined save may open the window again.
+  void AllowSavePrompt();
   // Does not need the master password.
   Status Remove(const std::string& target);
 
@@ -52,10 +57,12 @@ class Vault {
   bool WriteFile(const Document& document) const;
   bool KeyMatches(const Document& document) const;
   std::string TryPassword(bool create, const std::string& password);
-  bool RunPrompt(std::chrono::milliseconds quiet);
+  // Gives up if a window was cancelled after `cancelled` was read.
+  bool RunPrompt(std::chrono::milliseconds quiet, std::optional<unsigned> cancelled = {});
   void PromptInBackground(std::chrono::milliseconds quiet);
   void FlushStaged(Document& document);
   void DropStaged();
+  void DeclineStaged();
   void ForgetKey();
 
   const std::filesystem::path file_;
@@ -68,6 +75,8 @@ class Vault {
   bool prompt_pending_ = false;
   bool offered_ = false;
   Clock::time_point declined_{};
+  unsigned cancelled_ = 0;                 // Number of cancelled windows.
+  std::set<std::string> declined_saves_;  // Until AllowSavePrompt.
 };
 
 }  // namespace crossdesk::portable

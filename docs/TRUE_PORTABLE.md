@@ -16,7 +16,8 @@ the application folder. The installed build behaves as upstream does.
 - It stays unlocked until CrossDesk exits. An unanswered window closes after
   two minutes.
 - The first saved password asks you to create the master password. Cancel to
-  continue without saving.
+  continue without saving. The next connection with **Remember password**
+  asks again.
 - It cannot be recovered. To start over, exit CrossDesk and delete
   `data\vault.json`, then save the passwords again.
 - Passwords that an earlier version stored in Credential Manager are not

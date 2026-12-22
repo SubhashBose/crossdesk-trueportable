@@ -113,9 +113,57 @@ int main() {
     Expect(vault.Load("a", value, Ask::wait, 10s) == Status::locked, "cancel stays locked");
     Expect(vault.Load("a", value, Ask::wait, 10s) == Status::locked, "still locked");
     Expect(cancel.prompts == 1, "cancel is not followed by another window");
-    Expect(vault.Save("d", "secret-d") == Status::locked, "save after cancel reports failure");
     Expect(vault.Load("a", value, Ask::wait, 0ms) == Status::locked && cancel.prompts == 2,
            "a new click asks again");
+  }
+  {  // A cancelled save stays declined for the session, not for the next one.
+    const auto fresh = root / "cancelled" / "vault.json";
+    auto& user = *new FakeUser{};
+    auto& vault = Open(fresh, user);
+    const auto declined = [&] { return vault.Save("a", "x") == Status::locked; };
+    Expect(vault.Save("a", "x") == Status::ok, "first save asks");
+    Expect(Eventually(declined) && user.prompts == 1, "cancel declines it");
+    std::this_thread::sleep_for(50ms);
+    Expect(declined() && user.prompts == 1, "later saves of the session do not ask again");
+    Expect(!std::filesystem::exists(fresh), "nothing is written after a cancel");
+    vault.AllowSavePrompt();
+    Expect(vault.Save("a", "x") == Status::ok, "the next connection asks at once");
+    Expect(Eventually(declined) && user.prompts == 2, "and can be cancelled again");
+    Expect(vault.Save("other", "y") == Status::ok, "another password may still ask");
+    Expect(Eventually([&] { return vault.Save("other", "y") == Status::locked; }) &&
+               user.prompts == 3, "and is declined separately");
+    vault.AllowSavePrompt();
+    user.answer = "master";
+    Expect(vault.Save("a", "secret-a") == Status::ok, "ask again");
+    Expect(Eventually([&] { return vault.Unlocked(); }) && user.prompts == 4 && user.created,
+           "a master password can be created after cancelling");
+    Expect(vault.Save("other", "secret-o") == Status::ok && user.prompts == 4,
+           "earlier refusals are forgotten");
+  }
+  {  // Restarting after a cancel asks again as well.
+    const auto fresh = root / "restarted" / "vault.json";
+    auto& cancel = *new FakeUser{};
+    auto& first = Open(fresh, cancel);
+    first.Save("a", "x");
+    Expect(Eventually([&] { return first.Save("a", "x") == Status::locked; }), "cancelled");
+    auto& user = *new FakeUser{"master"};
+    auto& second = Open(fresh, user);
+    Expect(second.Save("a", "secret-a") == Status::ok &&
+               Eventually([&] { return second.Unlocked(); }) && user.prompts == 1,
+           "restart asks again");
+  }
+  {  // A save queued behind a window that gets cancelled must not open another.
+    auto& user = *new FakeUser{};
+    user.hold = true;
+    auto& vault = Open(file, user);
+    std::thread reader([&] { std::string out; vault.Load("a", out, Ask::wait, 0ms); });
+    Expect(Eventually([&] { return user.prompts == 1; }), "a read opens the window");
+    Expect(vault.Save("a", "x") == Status::ok, "a save waits behind it");
+    user.hold = false;
+    reader.join();
+    Expect(Eventually([&] { return vault.Save("a", "x") == Status::locked; }), "cancel covers it");
+    std::this_thread::sleep_for(50ms);
+    Expect(user.prompts == 1, "one window, one cancel");
   }
   {  // Background access never blocks and offers the window once.
     auto& user = *new FakeUser{"master"};

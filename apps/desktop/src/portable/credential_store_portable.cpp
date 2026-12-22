@@ -6,6 +6,7 @@
 
 #include "path_manager.h"
 #include "portable/master_password_dialog.h"
+#include "portable/save_prompt.h"
 #include "portable/vault.h"
 #include "rd_log.h"
 
@@ -50,3 +51,7 @@ bool Remove(Purpose, const std::string& target) {
 }
 
 }  // namespace crossdesk::credential_store
+
+namespace crossdesk::portable {
+void AllowSavePrompt() { credential_store::Store().AllowSavePrompt(); }
+}  // namespace crossdesk::portable

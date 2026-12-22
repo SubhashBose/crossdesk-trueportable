@@ -22,8 +22,6 @@ constexpr char kKeyLabel[] = "crossdesk.portable-vault.v1/key";
 constexpr char kEntryLabel[] = "crossdesk.portable-vault.v1/entry/";
 // private_file::Read refuses larger files. Never write one it cannot reopen.
 constexpr size_t kMaxFileSize = 64 * 1024;
-// After a cancelled prompt, report later saves as failed for a while.
-constexpr auto kSaveQuiet = std::chrono::seconds(60);
 
 struct Wiped {
   std::string text;
@@ -139,6 +137,11 @@ void Vault::DropStaged() {
   staged_.clear();
 }
 
+void Vault::DeclineStaged() {
+  for (const auto& [target, _] : staged_) declined_saves_.insert(target);
+  DropStaged();
+}
+
 // False means the file exists but cannot be used. Callers must not replace it.
 bool Vault::ReadFile(Document& document) const try {
   document = {};
@@ -234,7 +237,7 @@ std::string Vault::TryPassword(bool create, const std::string& password) {
   return {};
 }
 
-bool Vault::RunPrompt(std::chrono::milliseconds quiet) {
+bool Vault::RunPrompt(std::chrono::milliseconds quiet, std::optional<unsigned> cancelled) {
   std::lock_guard prompt_lock(prompt_mutex_);
   bool create = false;
   {
@@ -244,6 +247,7 @@ bool Vault::RunPrompt(std::chrono::milliseconds quiet) {
     // Another thread may have unlocked the vault while this one waited.
     if (KeyMatches(document)) return true;
     if (declined_ != Clock::time_point{} && Clock::now() - declined_ < quiet) return false;
+    if (cancelled && *cancelled != cancelled_) return false;
     create = document.salt.empty();
   }
   const bool accepted =
@@ -251,9 +255,11 @@ bool Vault::RunPrompt(std::chrono::milliseconds quiet) {
   std::lock_guard lock(mutex_);
   if (accepted) {
     declined_ = {};
+    declined_saves_.clear();
   } else {
     declined_ = Clock::now();
-    DropStaged();
+    ++cancelled_;
+    DeclineStaged();
   }
   return accepted;
 }
@@ -262,12 +268,12 @@ bool Vault::RunPrompt(std::chrono::milliseconds quiet) {
 void Vault::PromptInBackground(std::chrono::milliseconds quiet) {
   if (prompt_pending_) return;
   prompt_pending_ = true;
-  std::thread([this, quiet] {
-    const bool accepted = RunPrompt(quiet);
+  std::thread([this, quiet, cancelled = cancelled_] {
+    const bool accepted = RunPrompt(quiet, cancelled);
     std::lock_guard lock(mutex_);
     prompt_pending_ = false;
     if (!accepted) {
-      DropStaged();
+      DeclineStaged();
       return;
     }
     // A value staged just after the window closed still has to be written.
@@ -315,13 +321,17 @@ Vault::Status Vault::Save(const std::string& target, const std::string& value) {
     document.entries[target] = *sealed;
     return WriteFile(document) ? Status::ok : Status::failed;
   }
-  if (declined_ != Clock::time_point{} && Clock::now() - declined_ < kSaveQuiet)
-    return Status::locked;
+  if (declined_saves_.count(target)) return Status::locked;
   auto& staged = staged_[target];
   OPENSSL_cleanse(staged.data(), staged.size());
   staged = value;
-  PromptInBackground(kSaveQuiet);
+  PromptInBackground(std::chrono::milliseconds(0));
   return Status::ok;
+}
+
+void Vault::AllowSavePrompt() {
+  std::lock_guard lock(mutex_);
+  declined_saves_.clear();
 }
 
 Vault::Status Vault::Remove(const std::string& target) {
