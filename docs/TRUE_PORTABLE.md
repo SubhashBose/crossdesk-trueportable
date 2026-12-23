@@ -57,8 +57,15 @@ copy of CrossDesk, is never replaced or removed.
 - The permanent Lock Screen Service and the display and audio drivers are
   registered in Windows, and only when you use those features.
 
-`CrossDesk-Portable-Cleanup.cmd` removes the service, registry values and old
-Credential Manager entries. Drivers must be removed in Windows.
+`CrossDesk-Portable-Cleanup.cmd` removes the service, CrossDesk's registry keys,
+old Credential Manager entries and the virtual display driver. If CrossDesk has
+no record of installing that driver, the script asks separately. The machine
+registry key stays as long as the driver does. Uninstall VB-CABLE in Windows
+Settings > Apps.
+
+The script also cleans up after the installed version, once that is uninstalled.
+Tick **Also delete local CrossDesk data** in the uninstaller, because the script
+does not remove its settings in AppData.
 
 ## Building and releasing
 
