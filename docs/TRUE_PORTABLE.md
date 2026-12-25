@@ -9,6 +9,10 @@ the application folder. The installed build behaves as upstream does.
 | Last display mode, audio defaults | `HKCU\Software\CrossDesk` | `data\state\` |
 | Key files | Tied to one Windows account | Follow the permissions of the folder, encrypted if you want |
 
+Keep the path of the CrossDesk folder at 80 characters or less, for example
+`C:\CrossDesk`. Recent connections have long file names, and Windows cannot open
+them from a longer path. CrossDesk shows a warning at startup in that case.
+
 ## Master password
 
 - The window appears only when a saved password is needed or stored. Without

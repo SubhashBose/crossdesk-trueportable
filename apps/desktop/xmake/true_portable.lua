@@ -19,6 +19,7 @@ function setup_true_portable()
         target("desktop_credentials")
             remove_files("apps/desktop/src/common/credential_store.cpp")
             add_files("apps/desktop/src/portable/credential_store_portable.cpp",
+                "apps/desktop/src/portable/path_check.cpp",
                 "apps/desktop/src/portable/protection.cpp",
                 "apps/desktop/src/portable/protection_ui.cpp",
                 "apps/desktop/src/portable/vault.cpp",

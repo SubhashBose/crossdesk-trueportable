@@ -25,7 +25,7 @@ function main(portable)
     end
     check("desktop_credentials", "credential_store.cpp", not portable)
     for _, file in ipairs({"credential_store_portable.cpp", "vault.cpp", "master_password_dialog.cpp",
-        "protection.cpp", "protection_ui.cpp"}) do
+        "path_check.cpp", "protection.cpp", "protection_ui.cpp"}) do
         check("desktop_credentials", file, portable)
     end
     -- Without it save_prompt.h, protection_ui.h and cache_file.h supply empty

@@ -6,6 +6,7 @@
 
 #include "path_manager.h"
 #include "portable/master_password_dialog.h"
+#include "portable/path_check.h"
 #include "portable/protection.h"
 #include "private_file.h"
 #include "rd_log.h"
@@ -59,7 +60,12 @@ void Change() {
 }
 }  // namespace
 
-bool UnlockProtectedFiles() { return Files().Unlock(Window(MasterPasswordUse::start)); }
+bool UnlockProtectedFiles() {
+  if (!Files().Unlock(Window(MasterPasswordUse::start))) return false;
+  // Not about protection, but main.cpp needs no second hook this way.
+  WarnAboutLongPath();
+  return true;
+}
 
 void AppendProtectionItem(HMENU menu) {
   AppendMenuW(menu, MF_STRING | (Protection::On() ? MF_CHECKED : MF_UNCHECKED), kItem,
