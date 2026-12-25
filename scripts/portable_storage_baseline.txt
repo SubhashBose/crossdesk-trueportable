@@ -33,11 +33,11 @@ apps/desktop/src/platform/windows/service/unattended_config.cpp: if (FAILED(SHGe
 apps/desktop/src/platform/windows/service/unattended_config.cpp: if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, kRegistryKey, 0, nullptr, 0,
 apps/desktop/src/platform/windows/service/unattended_config.cpp: return RegSetValueExW(key, name, 0, REG_DWORD,
 apps/desktop/src/platform/windows/updater/update_platform.cpp: if (FAILED(SHGetKnownFolderPath(IsPrivileged() ? FOLDERID_ProgramData : FOLDERID_LocalAppData,
-apps/desktop/src/platform/windows/virtual_display/usbmmidd_virtual_display.cpp: RegSetValueExW(key, kRememberedModeValue, 0, REG_BINARY,
-apps/desktop/src/platform/windows/virtual_display/usbmmidd_virtual_display.cpp: const LONG open = RegCreateKeyExW(
-apps/desktop/src/platform/windows/virtual_display/usbmmidd_virtual_display.cpp: const LONG set = RegSetValueExW(key, kUsbmmiddInstallMarkerValue, 0, REG_DWORD,
-apps/desktop/src/platform/windows/virtual_display/usbmmidd_virtual_display.cpp: if (RegCreateKeyExW(root, kUsbmmiddInstallMarkerKey, 0, nullptr, 0,
-apps/desktop/src/platform/windows/virtual_display/usbmmidd_virtual_display.cpp: result = RegSetValueExW(key, free_slot.c_str(), 0, REG_SZ,
+apps/desktop/src/platform/windows/virtual_display/vdd_display.cpp: RegSetValueExW(key, kRememberedModeValue, 0, REG_BINARY,
+apps/desktop/src/platform/windows/virtual_display/vdd_display.cpp: if (RegCreateKeyExW(root, kCrossDeskKey, 0, nullptr, 0,
+apps/desktop/src/platform/windows/virtual_display/vdd_driver.cpp: const LONG opened = RegCreateKeyExW(HKEY_LOCAL_MACHINE, kKey, 0, nullptr, 0,
+apps/desktop/src/platform/windows/virtual_display/vdd_driver.cpp: const LONG saved = RegSetValueExW(key, kPublishedInf, 0, REG_SZ,
+apps/desktop/src/platform/windows/virtual_display/vdd_driver.cpp: const auto saved = RegSetValueExW(key, kLegacyMarker, 0, REG_DWORD,
 apps/desktop/src/tools/file_transfer.cpp: const auto desktop_path = platform::GetCachePath("CrossDesk") / "Received Files";
 apps/desktop/src/tools/file_transfer.cpp: const wchar_t* home_env = _wgetenv(L"USERPROFILE");
 libs/controller/src/file_browser.cpp: const auto* home = _wgetenv(L"USERPROFILE");

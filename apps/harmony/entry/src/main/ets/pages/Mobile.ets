@@ -11,6 +11,8 @@ import { AnnouncementSpan, announcementSpans } from '../mobile/AnnouncementText'
 import { util } from '@kit.ArkTS';
 import { ColorMetrics, KeyboardAvoidMode, LengthMetrics, SegmentButtonV2Items, TabSegmentButtonV2 } from '@kit.ArkUI';
 
+const SHOW_WAKE_ON_LAN: boolean = false;
+
 interface LicenseDocument { title: string; asset: string; sha256?: string; }
 interface LicenseComponent { id: string; name: string; license: string; version: string; sourceURL: string; documents: LicenseDocument[]; }
 interface LicenseCatalog { components: LicenseComponent[]; }
@@ -282,11 +284,6 @@ struct Mobile {
           .backgroundColor(this.theme.input).fontColor(this.theme.ink).enabled(!this.state.wakeBusy)
           .onChange((value: string) => this.state.wakeProxy = value)
       }
-      Row() {
-        Text(tr("上线后自动连接")).fontSize(15).fontColor(this.theme.ink).layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.state.wakeConnect }).enabled(!this.state.wakeBusy)
-          .onChange((value: boolean) => this.state.wakeConnect = value)
-      }.width('100%')
       if (this.state.wakeStatus) { Text(this.state.wakeStatus).fontSize(14).fontColor(this.theme.secondary) }
       if (!this.state.wakeBusy) {
         MobilePrimaryButton({ label: tr("远程开机"), action: () => this.controller?.wake('start') })
@@ -512,6 +509,10 @@ struct Mobile {
           (value: boolean) => this.controller?.setInvertWheel(value))
         this.SettingsToggle(tr("游戏模式"), this.state.gameMode, '', (value: boolean) => this.controller?.setGameMode(value))
         this.SettingsToggle(tr("原生触控"), this.state.nativeTouch, '', (value: boolean) => this.controller?.setNativeTouch(value))
+      }.padding(12).width('100%').backgroundColor(this.theme.surface).borderRadius(26).border({ width: 0.5, color: this.theme.line })
+      this.SectionTitle(tr("键盘"))
+      Column() {
+        this.SettingsToggle(tr("点击输入框自动弹出键盘"), this.state.autoKeyboard, '', (value: boolean) => this.controller?.setAutoKeyboard(value))
       }.padding(12).width('100%').backgroundColor(this.theme.surface).borderRadius(26).border({ width: 0.5, color: this.theme.line })
       Column() {
         this.SectionTitle(tr("光标贴边时画面行为"))
@@ -1037,6 +1038,7 @@ struct Mobile {
               if (index === this.state.selectedDisplay) { MobileIcon({ name: 'check', iconExtent: 20, color: this.theme.blue }) }
             }.padding(14).width('100%')
           }.width('100%').padding(0).backgroundColor(index === this.state.selectedDisplay ? this.theme.selectedDisplay : this.theme.background).borderRadius(12)
+            .enabled(!this.state.displayFixed && (this.controller?.canSelectDisplay(index) ?? false))
             .onClick(() => this.controller?.selectDisplay(index))
         })
       }.padding(20).width('100%')
@@ -1046,8 +1048,10 @@ struct Mobile {
       this.Rule()
       this.Action(tr("仅观看"), () => { this.dismissModal(); this.controller?.requestConnection(this.recentId, true); })
       this.Rule()
-      this.Action(tr("远程开机"), () => this.controller?.openWake(this.recentDevice()))
-      this.Rule()
+      if (SHOW_WAKE_ON_LAN) {
+        this.Action(tr("远程开机"), () => this.controller?.openWake(this.recentDevice()))
+        this.Rule()
+      }
       this.Action(tr("修改名称"), () => this.editRecent(false))
       this.Rule()
       this.Action(tr("修改分组"), () => this.editRecent(true))

@@ -8,6 +8,7 @@
 #include <remote_action.h>
 #include <app_version.h>
 #include <stream_names.h>
+#include <system_audio_stream.h>
 #include <web_clipboard_protocol.h>
 #include <display_stream_id.h>
 #include <nlohmann/json.hpp>
@@ -28,6 +29,7 @@
 #include <mobile_keyboard_mapping.h>
 #include <mobile_id_proxy.h>
 #include <mobile_cursor_presentation.h>
+#include <mobile_focus_tap.h>
 #include "mobile_direct_connection.h"
 #include "../../../libs/controller/include/mobile_device_trust.h"
 #include "../../../libs/controller/include/mobile_wake.h"
@@ -64,6 +66,7 @@ using android_controller::VideoPicture;
 void RenderVideo(Session* s, VideoPicture picture);
 struct CallbackContext { Session* owner; bool controller; };
 struct Session {
+  mobile_controller::MobileFocusTap focus_tap;
   jobject owner = nullptr;
   jmethodID event_method, audio_method, frame_method, cursor_method;
   mobile_controller::MobileMicrophone<android_controller::MicrophoneInput> microphone;
@@ -366,10 +369,10 @@ void Data(const char* data, size_t size, const char* sender, size_t sender_size,
 }
 void Audio(const char* data, size_t size, const char*, size_t,
            const char* stream, size_t stream_size, void* user) {
-  if (stream && std::string_view(stream, stream_size) == kMicrophoneStream) return;
+  if (!system_audio::IsSystemStream(stream, stream_size)) return;
   auto* ctx = static_cast<CallbackContext*>(user);
   auto* s = ctx->owner;
-  if (!ctx->controller || s->stopping || !data || !size || size > 23040) return;
+  if (!ctx->controller || s->stopping || !data || !system_audio::ValidPcmSize(size)) return;
   Environment scope;
   if (!scope.env) return;
   auto bytes = scope.env->NewByteArray(size);
@@ -638,7 +641,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(nConnect)(
                                                  s->cache_directory.c_str());
   if (!s->controller) return false;
   MiniRtcSetDiagnosticDirectory(s->controller, (std::filesystem::path(s->log_path).parent_path() / "diagnostics").c_str());
-  MiniRtcAddAudioStream(s->controller, kAudioStream);
+  system_audio::Register(s->controller, kAudioStream);
   MiniRtcAddAudioStream(s->controller, kMicrophoneStream);
   MiniRtcAddDataStream(s->controller, kDataStream, false);
   for (const char* name : {kMouseStream, kKeyboardStream, kControlStream,
@@ -682,7 +685,7 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(nReady)(JNIEnv* env, jclass, jlong 
   FreeRemoteAction(action);
 }
 extern "C" JNIEXPORT void JNICALL JNI_METHOD(nTouch)(
-    JNIEnv* env, jclass, jlong handle, jint display, jfloatArray values, jboolean pen) {
+    JNIEnv* env, jclass, jlong handle, jint display, jfloatArray values, jboolean pen, jint focus_request) {
   auto* session = From(handle);
   if (!session || !values) return;
   const int count = env->GetArrayLength(values);
@@ -698,14 +701,16 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(nTouch)(
     if (pen) p.pen = PenSample{points[i+4], int(points[i+5]), int(points[i+6]), int(points[i+7])};
     frame.contacts.push_back(p);
   }
+  session->focus_tap.Observe(frame, focus_request);
   session->Send(kMouseStream, frame.to_json());
 }
 extern "C" JNIEXPORT void JNICALL JNI_METHOD(nPointer)(
-    JNIEnv*, jclass, jlong handle, jfloat x, jfloat y, jint flag, jint wheel, jboolean compatibility_click) {
+    JNIEnv*, jclass, jlong handle, jfloat x, jfloat y, jint flag, jint wheel, jboolean compatibility_click, jint focus_request) {
   auto* s = From(handle); if (!s || flag < 0 || flag > 8) return;
   RemoteAction action{}; action.type = mouse;
   action.m = {std::clamp(x, 0.f, 1.f), std::clamp(y, 0.f, 1.f), wheel, static_cast<MouseFlag>(flag)};
   action.mouse_click_compatibility = compatibility_click;
+  s->focus_tap.Observe(action, focus_request);
   s->game_pointer.x = action.m.x; s->game_pointer.y = action.m.y;
   s->NotePointerInput();
   s->TrackMouseButton(flag, Session::ButtonState::absolute_down);
@@ -771,11 +776,12 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(nText)(JNIEnv* env, jclass, jlong h
   s->Send(kKeyboardStream, action.to_json());
 }
 extern "C" JNIEXPORT void JNICALL JNI_METHOD(nControl)(
-    JNIEnv*, jclass, jlong handle, jint type, jint value) {
+    JNIEnv*, jclass, jlong handle, jint type, jint value, jboolean follow) {
   auto* s = From(handle); if (!s) return;
   RemoteAction action{};
-  if (type == display_id && value >= 0 && value < 8) {
+  if (type == display_id && value >= 0 && value < kMaxResolutionDisplays) {
     { std::lock_guard<std::mutex> lock(s->render_mutex); s->display = value; ++s->video_generation; s->renderer.Clear(); s->DetachDecoderSurface(); s->width = s->height = 0; }
+    if (follow) return;
     action.type = display_id; action.d = value;
   } else if (type == audio_capture) {
     action.type = audio_capture; action.a = value != 0;

@@ -41,17 +41,20 @@ function main(portable)
     assert(table.contains(table.wrap(targets.crossdesk:get("defines")), "CROSSDESK_PORTABLE=1") == portable,
         "crossdesk: main.cpp must %sstart the temporary service", portable and "" or "not ")
     -- No other target may bring the replaced sources back.
+    local display = false
     for name, target in pairs(targets) do
         for _, source in ipairs(target:sourcefiles()) do
             local file = path.filename(source)
             assert(not portable or (file ~= "credential_store.cpp" and file ~= "private_file.cpp") or
                 source:find("minirtc", 1, true), "%s still compiles %s", name, source)
             -- Every user of the display record must agree on where it is stored.
-            if file == "usbmmidd_virtual_display.cpp" then
+            if file == "vdd_display.cpp" then
+                display = true
                 assert(table.contains(table.wrap(target:get("defines")), "CROSSDESK_PORTABLE=1") == portable,
                     "%s: wrong storage for the display mode", name)
             end
         end
     end
+    assert(display, "vdd_display.cpp moved: check where the display mode is stored")
     print("True portable scopes passed: portable=%s", portable)
 end

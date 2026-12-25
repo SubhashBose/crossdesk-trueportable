@@ -14,7 +14,7 @@
 "%1$@ 条未读" = "Éléments non lus %1$@";
 "%1$@键盘页" = "Page du clavier %1$@";
 "%1$@，接收 %2$@，发送 %3$@，丢包率 %4$@" = "%1$@, réception de %2$@, envoi de %3$@, taux de perte de paquets %4$@";
-"CrossDesk 使用本地网络发现、连接和唤醒局域网内的电脑。" = "CrossDesk utilise le réseau local pour détecter les ordinateurs, s’y connecter et les réveiller.";
+"CrossDesk 使用本地网络发现并连接局域网内的电脑。" = "CrossDesk utilise le réseau local pour détecter les ordinateurs et s’y connecter.";
 "Ctrl+Alt+Del 需要远端启用 Windows 系统服务" = "Ctrl+Alt+Del nécessite l'activation à distance des services système Windows";
 "GNU GPL 第 3 版" = "GNU GPL version 3";
 "OpenFEC 告知" = "Avis OpenFEC";
@@ -438,6 +438,7 @@
 "轻点选中，双指缩放，再点编辑" = "Touchez pour sélectionner, pincez pour redimensionner, retouchez pour modifier";
 "调整大小" = "Redimensionner";
 "原生触控" = "Tactile natif";
+"点击输入框自动弹出键盘" = "Afficher le clavier en touchant un champ";
 "显示" = "Afficher";
 "隐藏" = "Masquer";
 "会话设置" = "Paramètres de session";
@@ -524,7 +525,6 @@
 "物理位置" = "Position physique";
 "远程开机" = "Réveil réseau";
 "唤醒代理 ID（留空则本地发送）" = "ID du relais (vide pour un envoi local)";
-"上线后自动连接" = "Se connecter une fois en ligne";
 "正在发送唤醒请求…" = "Envoi de la demande…";
 "已发送唤醒包，等待设备上线…" = "Paquet envoyé. En attente de l’appareil…";
 "无法发送，请检查网卡和所在子网。" = "Échec de l’envoi. Vérifiez la carte et le sous-réseau.";

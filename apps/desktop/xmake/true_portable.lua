@@ -31,14 +31,10 @@ function setup_true_portable()
         target_end()
 
         -- Keep the remembered display mode in data\state, not in the registry.
-        target("screen_capturer")
+        target("windows_virtual_display")
             add_defines("CROSSDESK_PORTABLE=1")
             add_includedirs("apps/desktop/src")
             add_deps("path_manager")
-        target_end()
-        target("crossdesk_session_helper")
-            add_defines("CROSSDESK_PORTABLE=1")
-            add_includedirs("apps/desktop/src")
         target_end()
 
         -- Lock screen and UAC access while running as administrator.

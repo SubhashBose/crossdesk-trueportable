@@ -9,6 +9,7 @@
     <string name="text_6d6d42a095b85441" formatted="false">"Remapeamento de teclas físicas"</string>
     <string name="text_176b1211c8266faa" formatted="false">"Ctrl direito como Win remoto"</string>
     <string name="text_24e36f654faffb9c" formatted="false">"Alt+Caps Lock como Alt+Tab remoto"</string>
+    <string name="text_50d535f74dfbb0a6" formatted="false">"Botão Voltar do mouse como clique direito remoto"</string>
     <string name="text_b0fe210aea1da5ec" formatted="false">"Só remapeia teclas físicas recebidas durante o controle remoto em primeiro plano. Não intercepta teclas reservadas ao sistema. O Caps Lock local ainda pode alternar."</string>
     <string name="text_58b6df1059088699" formatted="false">" · Concluído"</string>
     <string name="text_53af552fb3af7f6e" formatted="false">" Falha na transferência"</string>
@@ -469,6 +470,7 @@
     <string name="text_ad676972388dd903" formatted="false">"Toque para selecionar, ajuste o tamanho com dois dedos e toque de novo para editar"</string>
     <string name="text_ca7c055606bf477e" formatted="false">"Alterar tamanho"</string>
     <string name="text_755651185711f539" formatted="false">"Toque nativo"</string>
+    <string name="text_17995f1b5a0ccc59" formatted="false">"Mostrar teclado ao tocar em um campo de texto"</string>
     <string name="text_4e1449e7d5e50593" formatted="false">"Mostrar"</string>
     <string name="text_145219e726b87790" formatted="false">"Ocultar"</string>
     <string name="text_f803a49c79d910de" formatted="false">"Modo de controle"</string>
@@ -556,7 +558,6 @@
     <string name="text_d1e5056462f19dab" formatted="false">"A atualização não foi concluída. Tente novamente ou instale manualmente."</string>
     <string name="text_5e57c58892b37c70" formatted="false">"Ligar remotamente"</string>
     <string name="text_7d878a6fc612d77a" formatted="false">"ID do agente (vazio para envio local)"</string>
-    <string name="text_d863116fea3ab42e" formatted="false">"Conectar ao ficar online"</string>
     <string name="text_17838e237721df39" formatted="false">"Enviando solicitação…"</string>
     <string name="text_9bc3c1143dd852ec" formatted="false">"Pacote enviado. Aguardando dispositivo…"</string>
     <string name="text_77a4d15fc89ecd6b" formatted="false">"Falha no envio. Verifique o adaptador e a sub-rede."</string>

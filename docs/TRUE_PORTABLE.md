@@ -88,10 +88,12 @@ copy of CrossDesk, is never replaced or removed.
   registered in Windows, and only when you use those features.
 
 `CrossDesk-Portable-Cleanup.cmd` removes the service, CrossDesk's registry keys,
-old Credential Manager entries and the virtual display driver. If CrossDesk has
-no record of installing that driver, the script asks separately. The machine
-registry key stays as long as the driver does. Uninstall VB-CABLE in Windows
-Settings > Apps.
+old Credential Manager entries and the virtual display drivers: the current one
+and the one that versions before December 2026 used. Run it from the CrossDesk
+folder, because it needs `CrossDesk.exe` to remove the current driver. If it is
+not certain that CrossDesk installed the old driver, the script asks
+separately. The machine registry key stays as long as a driver does. Uninstall
+VB-CABLE in Windows Settings > Apps.
 
 The script also cleans up after the installed version, once that is uninstalled.
 Tick **Also delete local CrossDesk data** in the uninstaller, because the script

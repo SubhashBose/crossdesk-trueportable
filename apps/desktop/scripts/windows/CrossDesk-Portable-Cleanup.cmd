@@ -34,14 +34,20 @@ function Remove-CrossDeskTraces {
     if (Test-Path $machineKey) {
         $machineValues = @((Get-Item $machineKey).Property | Where-Object { $_ -like 'LastAttachedDisplayMode*' })
     }
-    # The driver tool needs administrator rights even to list devices, so look
-    # in the registry. Only a driver CrossDesk recorded is known to be its own.
-    $driver = @(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Enum\ROOT\*\*' -Name HardwareID -ErrorAction SilentlyContinue |
-        Where-Object { $_.HardwareID -contains 'usbmmidd' }).Count -gt 0
-    $marker = (Get-ItemProperty $machineKey -ErrorAction SilentlyContinue).UsbmmiddDriverInstalled
-    $toolName = if ([Environment]::Is64BitOperatingSystem) { 'deviceinstaller64.exe' } else { 'deviceinstaller.exe' }
-    $tool = Join-Path $folder "usbmmidd_v2\$toolName"
-    $driverText = if (!$driver) { 'False' } elseif ($marker -eq 1) { 'True, installed by CrossDesk' } else { 'True, but maybe installed by another program' }
+    # CrossDesk has used two virtual display drivers. It removes the current one
+    # itself, and only its own devices and a driver package it added.
+    $app = Join-Path $folder 'CrossDesk.exe'
+    $record = Get-ItemProperty $machineKey -ErrorAction SilentlyContinue
+    $driver = [bool]$record.VddPublishedInf -or (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Enum\SWD\CrossDeskVDD\*')
+    # Other programs use the old driver too. Only a single device that CrossDesk
+    # recorded is known to be its own.
+    $marker = $record.UsbmmiddDriverInstalled
+    $oldDevices = @(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Enum\ROOT\*\*' -Name HardwareID -ErrorAction SilentlyContinue |
+        Where-Object { $_.HardwareID -contains 'usbmmidd' } |
+        ForEach-Object { 'ROOT\' + ($_.PSParentPath -replace '^.*\\', '') + '\' + $_.PSChildName })
+    $oldDriver = $oldDevices.Count -gt 0
+    $ownOldDriver = $marker -eq 1 -and $oldDevices.Count -eq 1
+    $oldText = if (!$oldDriver) { 'False' } elseif ($ownOldDriver) { 'True, installed by CrossDesk' } else { 'True, but maybe installed by another program' }
 
     Write-Host 'Found outside the CrossDesk folder:'
     Write-Host "  Saved passwords in Credential Manager: $($credentials.Count)"
@@ -49,37 +55,40 @@ function Remove-CrossDeskTraces {
     Write-Host "  Helper logs in AppData:                $(Test-Path $helperLogs)"
     Write-Host "  CrossDesk service from this folder:    $([bool]$ownService)"
     Write-Host "  Machine registry key:                  $(Test-Path $machineKey)"
-    Write-Host "  Virtual display driver:                $driverText"
+    Write-Host "  Virtual display driver:                $driver"
+    Write-Host "  Virtual display driver, old version:   $oldText"
     $otherService = $service -and !$ownService
     if ($otherService) {
         Write-Host "  Another CrossDesk copy has a service: $($service.PathName)"
-        Write-Host '  Its service, the machine registry key and the driver are left alone.'
+        Write-Host '  Its service, the machine registry key and the drivers are left alone.'
     }
     Write-Host ''
     Write-Host 'Other portable copies on this computer lose passwords they saved in Credential Manager.'
     if ((Read-Host 'Remove these items? Type y to continue') -ne 'y') { Write-Host 'Nothing was changed.'; return }
     $removeDriver = $driver -and !$otherService
-    if ($removeDriver -and !(Test-Path -LiteralPath $tool)) {
-        Write-Host "The driver stays: $tool is missing."
+    if ($removeDriver -and !(Test-Path -LiteralPath $app)) {
+        Write-Host "The virtual display driver stays: $app is missing."
         $removeDriver = $false
     }
-    if ($removeDriver -and $marker -ne 1) {
-        Write-Host 'There is no record that CrossDesk installed the virtual display driver.'
-        $removeDriver = (Read-Host 'Another program may need it. Remove it anyway? Type y to remove') -eq 'y'
+    $removeOld = $oldDriver -and !$otherService
+    if ($removeOld -and !$ownOldDriver) {
+        Write-Host 'It is not certain that CrossDesk installed the old virtual display driver.'
+        $removeOld = (Read-Host 'Another program may need it. Remove it anyway? Type y to remove') -eq 'y'
     }
-    # The key records who installed the driver, so it must not go first.
-    $removeKey = (Test-Path $machineKey) -and (!$driver -or $removeDriver)
+    # The key records who installed the drivers, so it must not go first.
+    $removeKey = (Test-Path $machineKey) -and (!$driver -or $removeDriver) -and (!$oldDriver -or $removeOld)
 
     foreach ($target in $credentials) { cmdkey.exe "/delete:$target" | Out-Null }
     if (Test-Path $userKey) { Remove-Item $userKey -Recurse }
     if (Test-Path $helperLogs) { Remove-Item -LiteralPath $helperLogs -Recurse }
 
     $exitCode = 0
-    if (!$otherService -and ($ownService -or $removeDriver -or $removeKey -or $machineValues.Count -or (Test-Path "$machineKey\Unattended"))) {
+    if (!$otherService -and ($ownService -or $removeDriver -or $removeOld -or $removeKey -or $machineValues.Count -or (Test-Path "$machineKey\Unattended"))) {
         $quote = { param($text) "'" + $text.Replace("'", "''") + "'" }
-        $steps = @("`$key = '$machineKey'", "`$removeKey = $([int]$removeKey)", '$service = $tool = $null')
+        $steps = @("`$key = '$machineKey'", "`$removeKey = $([int]$removeKey)", '$service = $app = $null', '$old = @()')
         if ($ownService) { $steps += '$service = ' + (& $quote (Join-Path $folder 'crossdesk_service.exe')) }
-        if ($removeDriver) { $steps += '$tool = ' + (& $quote $tool) }
+        if ($removeDriver) { $steps += '$app = ' + (& $quote $app) }
+        if ($removeOld) { $steps += '$old = @(' + (($oldDevices | ForEach-Object { & $quote $_ }) -join ', ') + ')' }
         # Follows the CrossDesk uninstaller, including the driver record: 2 means
         # that a removal was tried, so a driver found later is not surely ours.
         $steps += @'
@@ -89,20 +98,23 @@ if (Test-Path "$key\Unattended") { Remove-Item "$key\Unattended" -Recurse }
 if (Test-Path $key) {
     foreach ($name in @((Get-Item $key).Property) -like 'LastAttachedDisplayMode*') { Remove-ItemProperty $key -Name $name }
 }
-if ($tool) {
+$restart = $failed = $false
+if ($app) {
+    $code = (Start-Process -FilePath $app -ArgumentList '--uninstall-display-driver' -Wait -PassThru).ExitCode
+    if ($code -eq 3010) { $restart = $true } elseif ($code) { $failed = $true }
+}
+if ($old) {
     if ((Get-ItemProperty $key -ErrorAction SilentlyContinue).UsbmmiddDriverInstalled -eq 1) {
         Set-ItemProperty $key -Name UsbmmiddDriverInstalled -Value 2
     }
-    Set-Location -LiteralPath (Split-Path -Parent $tool)
-    foreach ($monitor in 1..4) { & $tool enableidd 0 | Out-Null; if ($LASTEXITCODE) { break } }
-    & $tool stop usbmmidd | Out-Null
-    & $tool remove usbmmidd | Out-Null
-    if ($LASTEXITCODE -eq 1) { exit 3010 }
-    if ($LASTEXITCODE) { exit 2 }
-    # Success is also reported when a device stayed. Trust only this message.
-    $left = (& $tool findall usbmmidd) -join ''
-    if ($LASTEXITCODE -or $left.Trim() -cne 'No matching devices found.') { exit 2 }
+    foreach ($id in $old) {
+        & pnputil.exe /remove-device $id | Out-Null
+        if ($LASTEXITCODE -eq 3010) { $restart = $true }
+        elseif ($LASTEXITCODE -or (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Enum\$id")) { $failed = $true }
+    }
 }
+if ($failed) { exit 2 }
+if ($restart) { exit 3010 }
 if ($removeKey -and (Test-Path $key)) {
     # VB-CABLE setup must still see this until Windows restarts.
     if (Test-Path "$key\VbCablePendingRestart") { exit 3010 }
@@ -118,11 +130,12 @@ exit 0
     if ($exitCode -eq 3010) {
         Write-Host 'Almost done. Restart Windows, then run this again to remove the rest.'
     } elseif ($exitCode -eq 2) {
-        Write-Host 'The virtual display driver could not be removed. Remove "USB Mobile Monitor'
-        Write-Host 'Virtual Display" in Device Manager, then run this again to remove the registry key.'
+        Write-Host 'A virtual display driver could not be removed. Remove "Virtual Display Driver" or'
+        Write-Host '"USB Mobile Monitor Virtual Display" under Display adapters in Device Manager,'
+        Write-Host 'then run this again to remove the registry key.'
     } else {
         Write-Host 'Done.'
-        if ($driver -and !$removeDriver) { Write-Host 'The virtual display driver and the machine registry key were kept.' }
+        if (($driver -and !$removeDriver) -or ($oldDriver -and !$removeOld)) { Write-Host 'A virtual display driver and the machine registry key were kept.' }
     }
     Write-Host 'VB-CABLE is not removed. If nothing else uses it, uninstall it in Windows Settings > Apps.'
 }

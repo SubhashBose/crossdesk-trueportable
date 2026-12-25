@@ -14,7 +14,7 @@
 "%1$@ 条未读" = "%1$@ unread items";
 "%1$@键盘页" = "%1$@ keyboard page";
 "%1$@，接收 %2$@，发送 %3$@，丢包率 %4$@" = "%1$@, receiving %2$@, sending %3$@, packet loss rate %4$@";
-"CrossDesk 使用本地网络发现、连接和唤醒局域网内的电脑。" = "CrossDesk uses the local network to discover, connect to and wake computers on your LAN.";
+"CrossDesk 使用本地网络发现并连接局域网内的电脑。" = "CrossDesk uses the local network to find and connect to computers on your LAN.";
 "Ctrl+Alt+Del 需要远端启用 Windows 系统服务" = "Ctrl+Alt+Del requires remote activation of Windows system services";
 "GNU GPL 第 3 版" = "GNU GPL version 3";
 "OpenFEC 告知" = "OpenFEC notice";
@@ -438,6 +438,7 @@
 "轻点选中，双指缩放，再点编辑" = "Tap to select, pinch to resize, tap again to edit";
 "调整大小" = "Resize";
 "原生触控" = "Native touch";
+"点击输入框自动弹出键盘" = "Show keyboard when tapping a text field";
 "显示" = "Show";
 "隐藏" = "Hide";
 "会话设置" = "Session settings";
@@ -524,7 +525,6 @@
 "物理位置" = "Physical positions";
 "远程开机" = "Wake on LAN";
 "唤醒代理 ID（留空则本地发送）" = "Relay ID (blank for local broadcast)";
-"上线后自动连接" = "Connect when online";
 "正在发送唤醒请求…" = "Sending wake request…";
 "已发送唤醒包，等待设备上线…" = "Packet sent. Waiting for the device…";
 "无法发送，请检查网卡和所在子网。" = "Send failed. Check the adapter and subnet.";

@@ -71,7 +71,15 @@ public:
 
   int InitializeScreenCapturer();
   int EnsureCaptureReady();
+  // The X11 desktop can have fewer active outputs than the greeter negotiated.
+  size_t DisplayStreamCount() const { return registered_display_stream_count_.load(); }
   int StartScreenCapturer();
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__OHOS__))
+  void CommitViewport() {
+    SyncDisplayInfo();
+    capture_restart_pending_ = true;
+  }
+#endif
   int StopScreenCapturer();
   bool ReleaseRemoteMouseButtons();
   bool ReleaseRemoteMouseButtons(const std::string& remote_id,
@@ -160,6 +168,9 @@ public:
   }
   bool SupportsNativeTouch() const { return native_touch_available_; }
   const char* CaptureMethod() const { return capture_method_.load(); }
+#if defined(__linux__) && !defined(__OHOS__)
+  bool HasX11Backend() const { return x11_backend_.load(); }
+#endif
   bool WaylandShareEnded() const { return wayland_share_ended_.load(); }
   bool UsesWaylandPointer() const { return uses_wayland_pointer_; }
   InputOutcome ApplyTouch(const std::string& id, const RemoteAction& action, int display);
@@ -188,7 +199,7 @@ private:
   bool ShouldSendCapturedFrame(std::chrono::steady_clock::time_point now,
                                int fps);
   bool ShouldCaptureCursor() const;
-  bool SyncDisplayInfo();
+  std::vector<DisplayInfo> SyncDisplayInfo();
   void RefreshIdleDisplays();
   void UpdateSpeakerCaptureOptions(const std::vector<std::string>& controllers);
   std::vector<std::string> DisplayViewers(int slot, std::optional<bool> separate_cursor = {}) const;
@@ -239,6 +250,10 @@ private:
   ScreenCapturerFactory *screen_capturer_factory_ = nullptr;
   ScreenCapturer *screen_capturer_ = nullptr;
   std::atomic<const char*> capture_method_{""};
+#if defined(__linux__) && !defined(__OHOS__)
+  // Host information can be requested before capture starts and between sessions.
+  std::atomic<bool> x11_backend_{false};
+#endif
   std::atomic<bool> wayland_share_ended_{false};
   bool capture_stop_pending_ = false;  // Device thread only.
   ScreenSharingPower screen_sharing_power_;

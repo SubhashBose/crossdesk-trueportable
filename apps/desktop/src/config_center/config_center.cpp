@@ -338,7 +338,7 @@ int ConfigCenter::Load(LoadMode mode) {
   auto_virtual_display_.store(ini_->GetBoolValue(section_, "auto_virtual_display", true));
   macos_immersive_fullscreen_.store(ini_->GetBoolValue(section_, "macos_immersive_fullscreen", true));
 #endif
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__OHOS__))
   // Older versions allowed both switches to be set. Display-off took precedence.
   // Never switch to display-off implicitly on Windows x86. On macOS 13, use
   // a black cover for a profile that requests physical display isolation.
@@ -350,11 +350,10 @@ int ConfigCenter::Load(LoadMode mode) {
     privacy_mode = PrivacyScreenMode::black;
   }
   privacy_screen_mode_.store(privacy_mode);
-#elif defined(__linux__) && !defined(__OHOS__)
-  persist_config_migration |= ini_->Delete(section_, "privacy_black_screen");
-  persist_config_migration |= ini_->Delete(section_, "privacy_display_off");
 #endif
   mute_local_audio_.store(ini_->GetBoolValue(section_, "mute_local_audio", false));
+  auto_switch_microphone_input_.store(
+      ini_->GetBoolValue(section_, "auto_switch_microphone_input", true));
 #ifdef _WIN32
   capture_all_audio_outputs_.store(ini_->GetBoolValue(section_, "capture_all_audio_outputs", false));
 #endif
@@ -392,6 +391,28 @@ int ConfigCenter::Load(LoadMode mode) {
   }
   swap_macos_ctrl_cmd_.store(
       ini_->GetBoolValue(section_, "swap_macos_ctrl_cmd", true));
+  const auto shortcut = [&](shortcuts::Action action, const char* name) {
+    const long value = ini_->GetLongValue(section_, name, shortcuts::kDefaults[action]);
+    return value >= 0 && value <= 0x1fff && shortcuts::Valid(action, static_cast<int>(value))
+               ? static_cast<int>(value) : shortcuts::kDefaults[action];
+  };
+  local_shortcuts_.bindings = {
+      shortcut(shortcuts::Fullscreen, "shortcut_fullscreen"),
+      shortcut(shortcuts::ExitGame, "shortcut_exit_game"),
+      shortcut(shortcuts::ReleaseGallery, "shortcut_release_gallery"),
+      shortcut(shortcuts::PreviousTab, "shortcut_previous_tab"),
+      shortcut(shortcuts::NextTab, "shortcut_next_tab"),
+      shortcut(shortcuts::ToggleWindow, "shortcut_toggle_window")};
+  const long disabled = ini_->GetLongValue(section_, "shortcut_disabled_mask", 0);
+  local_shortcuts_.disabled = disabled > 0 ? disabled : 0;
+  // Preserve existing custom shortcuts if an older profile already uses the new default.
+  if (shortcuts::Conflict(LocalShortcuts())) {
+    local_shortcuts_.disabled.set(shortcuts::ToggleWindow);
+    if (shortcuts::Conflict(LocalShortcuts())) {
+      local_shortcuts_.bindings = shortcuts::kDefaults;
+      local_shortcuts_.disabled = disabled > 0 ? disabled : 0;
+    }
+  }
 #ifdef _WIN32
   global_keyboard_hook_.store(ini_->GetBoolValue(section_, "global_keyboard_hook", true));
 #endif
@@ -536,12 +557,13 @@ int ConfigCenter::Save() {
   ini_->SetBoolValue(section_, "auto_virtual_display", auto_virtual_display_.load());
   ini_->SetBoolValue(section_, "macos_immersive_fullscreen", macos_immersive_fullscreen_.load());
 #endif
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__OHOS__))
   const auto privacy_mode = GetPrivacyScreenMode();
   ini_->SetBoolValue(section_, "privacy_black_screen", privacy_mode == PrivacyScreenMode::black);
   ini_->SetBoolValue(section_, "privacy_display_off", privacy_mode == PrivacyScreenMode::display_off);
 #endif
   ini_->SetBoolValue(section_, "mute_local_audio", mute_local_audio_.load());
+  ini_->SetBoolValue(section_, "auto_switch_microphone_input", AutoSwitchMicrophoneInput());
 #ifdef _WIN32
   ini_->SetBoolValue(section_, "capture_all_audio_outputs", capture_all_audio_outputs_.load());
 #endif
@@ -1028,8 +1050,13 @@ bool LegacyAutostartEnabled(const CSimpleIniA& ini) {
 }
 
 bool MigrateLoginEntry(bool restore_missing) {
+#if defined(__linux__) && !defined(__OHOS__)
+  platform::AutostartEntry entry;
+  return entry.Read("CrossDesk") && entry.Migrate("CrossDesk", restore_missing);
+#else
   return platform::MigrateLegacyAutostart("CrossDesk") &&
          (!restore_missing || IsAutostartEnabled("CrossDesk") || EnableAutostart("CrossDesk"));
+#endif
 }
 }  // namespace
 
@@ -1086,12 +1113,24 @@ int ConfigCenter::SetAutostart(bool enabled) {
   std::string error;
   return SetAutostart(enabled, error);
 #else
-  const bool previous = IsAutostartEnabled("CrossDesk");
   const auto configure = [](bool value) {
     return value ? EnableAutostart("CrossDesk") : DisableAutostart("CrossDesk");
   };
+#if defined(__linux__) && !defined(__OHOS__)
+  platform::AutostartEntry entry;
+  if (!entry.Read("CrossDesk")) return -1;
+  const bool previous = entry.Enabled();
+  const auto restore = [&] { return entry.Restore("CrossDesk"); };
+  const auto migrate = [&] { return entry.Migrate("CrossDesk"); };
+#else
+  const bool previous = IsAutostartEnabled("CrossDesk");
+  const auto restore = [&] { return configure(previous); };
+#ifdef __APPLE__
+  const auto migrate = [] { return platform::MigrateLegacyAutostart("CrossDesk"); };
+#endif
+#endif
 #if defined(__APPLE__) || (defined(__linux__) && !defined(__OHOS__))
-  if (enabled && previous && !platform::MigrateLegacyAutostart("CrossDesk")) {
+  if (enabled && previous && !migrate()) {
     LOG_ERROR("Failed to migrate the existing autostart entry");
     return -1;
   }
@@ -1102,14 +1141,14 @@ int ConfigCenter::SetAutostart(bool enabled) {
   }
   if (StoreValues({{"enable_autostart", enabled ? "true" : "false"},
                    {"autostart_tray_migrated", "true"}}) != 0) {
-    if (enabled != previous && !configure(previous))
+    if (enabled != previous && !restore())
       LOG_ERROR("Cannot restore autostart");
     return -1;
   }
 #if defined(__linux__) && !defined(__OHOS__)
   if (enabled != previous && !platform::SetX11LoginAutostart(enabled)) {
     LOG_ERROR("Could not configure X11 login access");
-    if (!configure(previous) ||
+    if (!restore() ||
         StoreValues({{"enable_autostart", previous ? "true" : "false"}}) != 0)
       LOG_ERROR("Cannot restore autostart after login service setup failed");
     return -1;
@@ -1191,7 +1230,7 @@ int ConfigCenter::SetMacosImmersiveFullscreen(bool enabled) {
 }
 #endif
 
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__OHOS__))
 int ConfigCenter::SetPrivacyScreenMode(PrivacyScreenMode mode) {
   if (GetPrivacyScreenMode() == mode) return 0;
   if (!IsPrivacyScreenModeSupported(mode)) return -1;
@@ -1209,6 +1248,14 @@ int ConfigCenter::SetTrustedDevicesOnly(bool enabled) {
   return 0;
 }
 bool ConfigCenter::IsTrustedDevicesOnly() const { return trusted_devices_only_.load(); }
+
+int ConfigCenter::SetAutoSwitchMicrophoneInput(bool enabled) {
+  if (AutoSwitchMicrophoneInput() == enabled) return 0;
+  if (StoreValues({{"auto_switch_microphone_input", enabled ? "true" : "false"}}) != 0)
+    return -1;
+  auto_switch_microphone_input_.store(enabled);
+  return 0;
+}
 
 int ConfigCenter::SetMuteLocalAudio(bool enabled) {
   if (mute_local_audio_.load() == enabled) return 0;
@@ -1322,6 +1369,24 @@ int ConfigCenter::SetSwapMacosCtrlCmd(bool enabled) {
     return -1;
   }
   swap_macos_ctrl_cmd_.store(enabled);
+  return 0;
+}
+
+int ConfigCenter::SetLocalShortcuts(const shortcuts::Settings& settings) {
+  if (local_shortcuts_ == settings) return 0;
+  const auto& values = settings.bindings;
+  for (int i = 0; i < shortcuts::Count; ++i)
+    if (!shortcuts::Valid(static_cast<shortcuts::Action>(i), values[i])) return -1;
+  if (shortcuts::Conflict(settings.Active()) ||
+      StoreValues({{"shortcut_fullscreen", std::to_string(values[shortcuts::Fullscreen])},
+                   {"shortcut_exit_game", std::to_string(values[shortcuts::ExitGame])},
+                   {"shortcut_release_gallery", std::to_string(values[shortcuts::ReleaseGallery])},
+                   {"shortcut_previous_tab", std::to_string(values[shortcuts::PreviousTab])},
+                   {"shortcut_next_tab", std::to_string(values[shortcuts::NextTab])},
+                   {"shortcut_toggle_window", std::to_string(values[shortcuts::ToggleWindow])},
+                   {"shortcut_disabled_mask", std::to_string(settings.disabled.to_ulong())}}) != 0)
+    return -1;
+  local_shortcuts_ = settings;
   return 0;
 }
 

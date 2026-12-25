@@ -14,7 +14,7 @@
 "%1$@ 条未读" = "%1$@ okunmamış bildirim";
 "%1$@键盘页" = "%1$@ klavye sayfası";
 "%1$@，接收 %2$@，发送 %3$@，丢包率 %4$@" = "%1$@, alınan %2$@, gönderilen %3$@, paket kaybı %4$@";
-"CrossDesk 使用本地网络发现、连接和唤醒局域网内的电脑。" = "CrossDesk, bilgisayarları bulmak, onlara bağlanmak ve onları uyandırmak için yerel ağı kullanır.";
+"CrossDesk 使用本地网络发现并连接局域网内的电脑。" = "CrossDesk, bilgisayarları bulmak ve onlara bağlanmak için yerel ağı kullanır.";
 "Ctrl+Alt+Del 需要远端启用 Windows 系统服务" = "Ctrl+Alt+Del için uzak cihazda CrossDesk Windows hizmeti etkin olmalıdır";
 "GNU GPL 第 3 版" = "GNU GPL sürüm 3";
 "OpenFEC 告知" = "OpenFEC bildirimi";
@@ -438,6 +438,7 @@
 "轻点选中，双指缩放，再点编辑" = "Seçmek için dokunun, iki parmakla boyutlandırın, düzenlemek için tekrar dokunun";
 "调整大小" = "Boyutu değiştir";
 "原生触控" = "Yerel dokunma";
+"点击输入框自动弹出键盘" = "Metin alanına dokununca klavyeyi göster";
 "显示" = "Göster";
 "隐藏" = "Gizle";
 "会话设置" = "Oturum ayarları";
@@ -524,7 +525,6 @@
 "物理位置" = "Fiziksel konum";
 "远程开机" = "Uzaktan aç";
 "唤醒代理 ID（留空则本地发送）" = "Aracı kimliği (yerel için boş bırakın)";
-"上线后自动连接" = "Çevrimiçi olunca bağlan";
 "正在发送唤醒请求…" = "İstek gönderiliyor…";
 "已发送唤醒包，等待设备上线…" = "Paket gönderildi. Cihaz bekleniyor…";
 "无法发送，请检查网卡和所在子网。" = "Gönderilemedi. Bağdaştırıcı ve alt ağı kontrol edin.";

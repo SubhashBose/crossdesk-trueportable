@@ -5,6 +5,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <system_audio_stream.h>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -16,6 +17,9 @@
 #include "screen_lock.h"
 #include "runtime/device_presence_request.h"
 #include "runtime/gui_runtime.h"
+#if defined(__linux__) && !defined(__OHOS__)
+#include "platform/linux/x11_session.h"
+#endif
 #ifdef _WIN32
 #include "service_host.h"
 #include "platform/windows/gui/application/device_registration.h"
@@ -116,6 +120,9 @@ bool GuiRuntime::IdConnectionsStopped() const {
 }
 
 bool GuiRuntime::HasActiveSession() {
+#if defined(__linux__) && !defined(__OHOS__)
+  if (x11_desktop_) return true;
+#endif
 #ifdef _WIN32
   if (has_endpoint_routes_ || id_router_.HasSessions()) return true;
 #endif
@@ -449,6 +456,12 @@ void GuiRuntime::SendDisconnectLockResult(const std::string& id, uint32_t reques
 
 void GuiRuntime::QueueDisconnectLock(const std::string& id, PeerEventHandler* source, uint32_t request) {
   if (ControllerEvents(id).get() != source || !IsAuthorizedController(id)) return;
+#if defined(__linux__) && !defined(__OHOS__)
+  if (greeter_ && (!x11_host_ || !x11_host_->LockPolicy())) {
+    SendDisconnectLockResult(id, request, false);
+    return;
+  }
+#endif
 #if defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__OHOS__))
   {
     std::unique_lock lock(connection_status_mutex_);
@@ -466,6 +479,10 @@ void GuiRuntime::QueueDisconnectLock(const std::string& id, PeerEventHandler* so
 
 bool GuiRuntime::PrivacyDisplaysOff() const {
 #ifdef _WIN32
+  // Automatic matching shares the output guard, but must not schedule a
+  // privacy restore hold or a display sleep on an ordinary disconnect.
+  if (virtual_follow_.phase != VirtualFollow::Phase::inactive &&
+      !WindowsPrivacyUsesVirtualFollow()) return false;
   // The GUI owns the privacy guard even when the persistent host owns the connection.
   if (unattended_host_)
     return local_gui_ready_ && GetWindowsPrivacyOutputState() == PrivacyOutputState::isolated;
@@ -487,6 +504,9 @@ void GuiRuntime::HandleScreenLock() {
     request = std::exchange(pending_disconnect_lock_, std::nullopt);
     policy = {config_center_->IsLockOnDisconnect(), HasOtherLockControllers()};
   }
+#if defined(__linux__) && !defined(__OHOS__)
+  if (x11_desktop_) x11_desktop_->PublishLockPolicy({policy.first, policy.second});
+#endif
   if (request && IsAuthorizedController(request->id)) {
     // The session bus query can block. Recheck the connection and deadline under the mutex afterwards.
     const bool already_locked = std::chrono::steady_clock::now() < request->deadline &&
@@ -803,6 +823,9 @@ void GuiRuntime::CloseServerController(const std::string& remote_id) {
     if (session && lan_) lan_->Close(session);
     return;
   }
+#if defined(__linux__) && !defined(__OHOS__)
+  if (x11_desktop_) return x11_desktop_->Disconnect(remote_id);
+#endif
   if (!HasRegistration() || remote_id.empty() || controller_cleanup_tasks_.count(remote_id))
     return;
   auto events = ControllerEvents(remote_id);
@@ -1009,18 +1032,7 @@ void GuiRuntime::ResetRemoteSessionResources(
   {
     std::lock_guard<std::mutex> lock(props->video_frame_mutex_);
     LogVideoFrameDiagnostics(props->remote_id_, props->video_latency_->Reset());
-    props->video_frame_timing_ = {};
-    props->video_frame_sequence_ = ++props->video_input_sequence_;
-    props->front_frame_.reset();
-    props->back_frame_.reset();
-    props->thumbnail_frame_.reset();
-    props->thumbnail_width_ = 0;
-    props->thumbnail_height_ = 0;
-    props->background_snapshot_time_ = {};
-    props->video_width_ = 0;
-    props->video_height_ = 0;
-    props->video_size_ = 0;
-    props->render_rect_dirty_ = true;
+    props->ResetVideoFramesLocked();
     props->stream_cleanup_pending_ = false;
   }
   {
@@ -1221,9 +1233,7 @@ int GuiRuntime::ConnectTo(const std::string& remote_id, const char* password,
 
         MiniRtcSetIceFailureCallback(props->peer_, PeerEventHandler::OnIceFailure);
         MiniRtcSetDiagnosticDirectory(props->peer_, DiagnosticDirectory().c_str());
-        MiniRtcAddAudioStreamWithContentType(
-            props->peer_, props->audio_label_.c_str(),
-            MiniRtcAudioContentTypeSystemAudio);
+        system_audio::Register(props->peer_, props->audio_label_.c_str());
         MiniRtcAddAudioStream(props->peer_, kMicrophoneStream);
         MiniRtcAddDataStream(props->peer_, props->data_label_.c_str(), false);
         MiniRtcAddDataStream(props->peer_, props->mouse_label_.c_str(), true);
