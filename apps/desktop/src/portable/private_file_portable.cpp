@@ -13,8 +13,11 @@
 #include <stdexcept>
 #include <system_error>
 
+#include "portable/protected_files.h"
+
 namespace crossdesk::private_file {
 namespace {
+constexpr size_t kMaxSize = 64 * 1024;
 using FileHandle = std::unique_ptr<void, decltype(&CloseHandle)>;
 
 void Require(bool ok, const char* error) {
@@ -86,7 +89,7 @@ unsigned long ReplaceTemporaryFile(const std::filesystem::path& temporary,
   return error;
 }
 
-void Write(const std::filesystem::path& path, const std::string& text) {
+static void WriteRaw(const std::filesystem::path& path, const std::string& text) {
   const auto temporary = path.parent_path() / (L".write-" + RandomSuffix());
   HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                             FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -105,17 +108,29 @@ void Write(const std::filesystem::path& path, const std::string& text) {
   }
 }
 
-std::string Read(const std::filesystem::path& path) {
+static std::string ReadRaw(const std::filesystem::path& path) {
   InheritPermissions(path);
   const auto file = OpenChecked(path, false);
   LARGE_INTEGER size{};
-  Require(GetFileSizeEx(file.get(), &size) && size.QuadPart >= 0 && size.QuadPart <= 64 * 1024,
+  Require(GetFileSizeEx(file.get(), &size) && size.QuadPart >= 0 &&
+              size.QuadPart <= static_cast<LONGLONG>(kMaxSize + portable::protected_files::kOverhead),
           "Invalid private file size");
   std::string contents(static_cast<size_t>(size.QuadPart), '\0');
   DWORD read = 0;
   if (!ReadFile(file.get(), contents.data(), static_cast<DWORD>(contents.size()), &read, nullptr))
     throw std::system_error(GetLastError(), std::system_category(), "Cannot read private file");
   Require(read == contents.size(), "Incomplete private file");
+  return contents;
+}
+
+// Protected files are encrypted on disk only.
+void Write(const std::filesystem::path& path, const std::string& text) {
+  portable::protected_files::Store(path, text, WriteRaw);
+}
+
+std::string Read(const std::filesystem::path& path) {
+  auto contents = portable::protected_files::Load(path, ReadRaw);
+  Require(contents.size() <= kMaxSize, "Invalid private file size");
   return contents;
 }
 

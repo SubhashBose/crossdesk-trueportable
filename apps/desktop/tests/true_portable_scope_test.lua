@@ -20,16 +20,23 @@ function main(portable)
         assert(found == expected, "%s: %s must %sbe compiled", name, file, expected and "" or "not ")
     end
     check("private_file", "private_file.cpp", not portable)
-    check("private_file", "private_file_portable.cpp", portable)
+    for _, file in ipairs({"private_file_portable.cpp", "protected_files.cpp", "sealed.cpp"}) do
+        check("private_file", file, portable)
+    end
     check("desktop_credentials", "credential_store.cpp", not portable)
-    for _, file in ipairs({"credential_store_portable.cpp", "vault.cpp", "master_password_dialog.cpp"}) do
+    for _, file in ipairs({"credential_store_portable.cpp", "vault.cpp", "master_password_dialog.cpp",
+        "protection.cpp", "protection_ui.cpp"}) do
         check("desktop_credentials", file, portable)
     end
-    -- Without it save_prompt.h supplies an empty function instead of the real one.
+    -- Without it save_prompt.h, protection_ui.h and cache_file.h supply empty
+    -- functions, and the device's own files would silently stay unprotected.
     for _, name in ipairs({"desktop_credentials", "gui"}) do
         assert(table.contains(table.wrap(targets[name]:get("defines")), "CROSSDESK_PORTABLE=1") == portable,
             "%s: wrong save prompt variant", name)
     end
+    -- These two upstream files carry the hooks. They must stay in that target.
+    check("gui", "win_tray.cpp", true)
+    check("gui", "settings_manager.cpp", true)
     check("crossdesk", "temporary_service.cpp", portable)
     assert(table.contains(table.wrap(targets.crossdesk:get("defines")), "CROSSDESK_PORTABLE=1") == portable,
         "crossdesk: main.cpp must %sstart the temporary service", portable and "" or "not ")

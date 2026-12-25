@@ -44,6 +44,7 @@
 #include "platform/single_instance.h"
 #include "rd_log.h"
 #if CROSSDESK_PORTABLE
+#include "portable/protection_ui.h"
 #include "portable/temporary_service.h"
 #endif
 #include "render.h"
@@ -304,6 +305,9 @@ static int RunApplication(int argc, char* argv[], bool login_launch) {
   crossdesk::get_logger()->info(
       "CrossDesk executable: {}",
       std::filesystem::path(crossdesk::platform::CurrentExecutablePath()).u8string());
+#if CROSSDESK_PORTABLE
+  if (!crossdesk::portable::UnlockProtectedFiles()) return 0;
+#endif
 #endif
 
   if (HasArgument(argc, argv, "--child")) {

@@ -49,6 +49,15 @@ class Vault {
 
   bool Unlocked();
 
+  // For the protected files (protection.h). Confirm shows `prompt` even when
+  // the vault is already unlocked, and creates the master password if needed.
+  Status Confirm(const Prompt& prompt);
+  bool HasMasterPassword();
+  // The state is encrypted too: nobody can change it without the password.
+  Status LoadProtection(std::string& state);
+  Status SaveProtection(const std::string& state);  // Empty removes it.
+  std::string FileKey();                            // Empty while locked.
+
  private:
   using Clock = std::chrono::steady_clock;
   struct Document;
@@ -75,9 +84,13 @@ class Vault {
   bool prompt_pending_ = false;
   bool offered_ = false;
   Clock::time_point declined_{};
+  bool protected_ = false;                 // Other files depend on this vault.
   unsigned cancelled_ = 0;                 // Number of cancelled windows.
   std::set<std::string> declined_saves_;  // Until AllowSavePrompt.
 };
+
+// The vault of this application, data/vault.json.
+Vault& PasswordVault();
 
 }  // namespace crossdesk::portable
 

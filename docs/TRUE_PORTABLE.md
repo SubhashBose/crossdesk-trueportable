@@ -7,7 +7,7 @@ the application folder. The installed build behaves as upstream does.
 | --- | --- | --- |
 | Saved connection and unlock passwords | Windows Credential Manager | `data\vault.json`, encrypted |
 | Last display mode, audio defaults | `HKCU\Software\CrossDesk` | `data\state\` |
-| Key files | Tied to one Windows account | Follow the permissions of the folder |
+| Key files | Tied to one Windows account | Follow the permissions of the folder, encrypted if you want |
 
 ## Master password
 
@@ -19,17 +19,47 @@ the application folder. The installed build behaves as upstream does.
   continue without saving. The next connection with **Remember password**
   asks again.
 - It cannot be recovered. To start over, exit CrossDesk and delete
-  `data\vault.json`, then save the passwords again.
+  `data\vault.json`, then save the passwords again. If **Protect device key**
+  is on, read that section first.
 - Passwords that an earlier version stored in Credential Manager are not
   imported. Enter them once more.
 
 The vault uses scrypt and AES-256-GCM.
 
-**Not covered:** this device's own identity, its access password and the
-trusted-device keys. CrossDesk needs them at every start, before anyone could
-type a password. Anyone who copies the folder can use them, so protect the
-folder, for example with BitLocker To Go. A password for a network proxy is
-stored in `data\` but works only on the computer where it was entered.
+The vault does not cover this device's own key and access passwords. Without the
+option below, anyone who copies the folder can use them. A password for a
+network proxy is stored in `data\` but works only on the computer where it was
+entered.
+
+## Protect device key (optional)
+
+Right-click the tray icon and choose **Protect device key...**. This encrypts:
+
+| File in `data\` | Contents |
+| --- | --- |
+| `trusted-devices\identity.json`, `identity.json` | This device's private key |
+| `trusted-devices\devices.json` | The devices it trusts |
+| `lan\identity.json`, `lan\password-key` | Password for direct IP connections |
+| `secure_cache*.enc`, `server_identities.json` | Device IDs and their access passwords |
+
+- CrossDesk then asks for the master password at every start, also after a
+  crash. Until someone enters it, nobody can connect to this PC. Cancel closes
+  CrossDesk.
+- The device ID, passwords and pairings stay the same. Choose the menu item
+  again to turn protection off.
+- **Do not delete `data\vault.json` while protection is on.** Without that file
+  and the master password, the device ID, pairings and passwords are lost. To
+  start over as a new device, exit CrossDesk and delete `data\vault.json` and
+  the files above.
+- Earlier copies of the folder stay readable, and deleted files may be
+  recoverable from the drive. Delete old copies, and change the access
+  passwords if someone may have copied the folder.
+- `CrossDesk.exe --device-...` commands work only while CrossDesk is running.
+- While it is on, CrossDesk refuses unencrypted versions of these files, so
+  nobody can add their own device to the trusted list. It cannot protect against
+  someone who replaces `CrossDesk.exe` or restores an older encrypted file.
+
+**Not encrypted:** `lan\private-key.pem`, settings, connection history and logs.
 
 ## Lock screen and UAC prompts
 

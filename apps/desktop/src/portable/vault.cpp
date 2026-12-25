@@ -2,24 +2,27 @@
 
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
+#include <openssl/hmac.h>
 #include <openssl/rand.h>
 
-#include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <thread>
 #include <utility>
 
+#include "portable/sealed.h"
 #include "private_file.h"
 
 namespace crossdesk::portable {
 namespace {
-constexpr size_t kKeySize = 32, kSaltSize = 16, kNonceSize = 12, kTagSize = 16;
+constexpr size_t kKeySize = 32, kSaltSize = 16;
 // Version 1 parameters. Change them only together with the file version.
 constexpr uint64_t kScryptN = 1 << 16, kScryptR = 8, kScryptP = 2;
 constexpr uint64_t kScryptMemory = 96 * 1024 * 1024;
 constexpr char kKeyLabel[] = "crossdesk.portable-vault.v1/key";
 constexpr char kEntryLabel[] = "crossdesk.portable-vault.v1/entry/";
+constexpr char kProtectionLabel[] = "crossdesk.portable-vault.v1/protection";
+constexpr char kFileKeyLabel[] = "crossdesk.portable-vault.v1/files";
 // private_file::Read refuses larger files. Never write one it cannot reopen.
 constexpr size_t kMaxFileSize = 64 * 1024;
 
@@ -66,56 +69,13 @@ bool Derive(const std::string& password, const std::string& salt, std::string& k
                         kScryptN, kScryptR, kScryptP, kScryptMemory,
                         Bytes(key), key.size()) == 1;
 }
-
-using Cipher = std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>;
-
-// AES-256-GCM. Output is nonce, ciphertext and tag; the label is authenticated.
-std::optional<std::string> Seal(const std::string& key, const std::string& label,
-                                const std::string& value) {
-  Cipher cipher(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
-  std::string out(kNonceSize + value.size() + kTagSize, '\0');
-  int size = 0;
-  if (!cipher || RAND_bytes(Bytes(out), kNonceSize) != 1 ||
-      EVP_EncryptInit_ex(cipher.get(), EVP_aes_256_gcm(), nullptr, Bytes(key), Bytes(out)) != 1 ||
-      EVP_EncryptUpdate(cipher.get(), nullptr, &size, Bytes(label),
-                        static_cast<int>(label.size())) != 1 ||
-      EVP_EncryptUpdate(cipher.get(), Bytes(out) + kNonceSize, &size, Bytes(value),
-                        static_cast<int>(value.size())) != 1 ||
-      EVP_EncryptFinal_ex(cipher.get(), Bytes(out) + kNonceSize + size, &size) != 1 ||
-      EVP_CIPHER_CTX_ctrl(cipher.get(), EVP_CTRL_GCM_GET_TAG, kTagSize,
-                          Bytes(out) + kNonceSize + value.size()) != 1)
-    return std::nullopt;
-  return out;
-}
-
-bool Open(const std::string& key, const std::string& label, const std::string& sealed,
-          std::string& value) {
-  if (sealed.size() < kNonceSize + kTagSize) return false;
-  const size_t length = sealed.size() - kNonceSize - kTagSize;
-  Cipher cipher(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
-  Wiped plain(length);
-  std::string tag = sealed.substr(kNonceSize + length);
-  int size = 0;
-  // OpenSSL needs a valid output pointer even when nothing is left to write.
-  unsigned char rest[16];
-  if (!cipher ||
-      EVP_DecryptInit_ex(cipher.get(), EVP_aes_256_gcm(), nullptr, Bytes(key), Bytes(sealed)) != 1 ||
-      EVP_DecryptUpdate(cipher.get(), nullptr, &size, Bytes(label),
-                        static_cast<int>(label.size())) != 1 ||
-      EVP_DecryptUpdate(cipher.get(), Bytes(plain.text), &size, Bytes(sealed) + kNonceSize,
-                        static_cast<int>(length)) != 1 ||
-      EVP_CIPHER_CTX_ctrl(cipher.get(), EVP_CTRL_GCM_SET_TAG, kTagSize, Bytes(tag)) != 1 ||
-      EVP_DecryptFinal_ex(cipher.get(), rest, &size) != 1)
-    return false;
-  value.assign(plain.text);
-  return true;
-}
 }  // namespace
 
 struct Vault::Document {
   std::string salt;  // Empty until a master password has been chosen.
   std::string wrapped_key;
   std::map<std::string, std::string> entries;
+  std::string protection;  // Sealed state. Empty while files are not protected.
 };
 
 Vault::Vault(std::filesystem::path file, Prompt prompt)
@@ -159,6 +119,11 @@ bool Vault::ReadFile(Document& document) const try {
     if (!sealed) return false;
     document.entries.emplace(target, *sealed);
   }
+  if (json.contains("protection")) {
+    const auto sealed = Unhex(json.at("protection").get<std::string>());
+    if (!sealed || sealed->empty()) return false;
+    document.protection = *sealed;
+  }
   return true;
 } catch (const std::exception&) {
   return false;
@@ -170,6 +135,7 @@ bool Vault::WriteFile(const Document& document) const try {
                          {"key", Hex(document.wrapped_key)},
                          {"entries", nlohmann::json::object()}};
   for (const auto& [target, sealed] : document.entries) json["entries"][target] = Hex(sealed);
+  if (!document.protection.empty()) json["protection"] = Hex(document.protection);
   const auto text = json.dump(1);
   if (text.size() > kMaxFileSize) return false;
   private_file::EnsureDirectory(file_.parent_path());
@@ -205,6 +171,8 @@ std::string Vault::TryPassword(bool create, const std::string& password) {
   Wiped derived(kKeySize), key(kKeySize);
   if (create) {
     if (password.empty()) return "Enter a master password.";
+    // A new vault would replace the only key that opens the protected files.
+    if (protected_) return "data\\vault.json is missing. Restore it, then try again.";
     if (!document.salt.empty()) return "A master password already exists. Close this window and retry.";
     document.salt.assign(kSaltSize, '\0');
     if (RAND_bytes(Bytes(document.salt), kSaltSize) != 1 ||
@@ -327,6 +295,67 @@ Vault::Status Vault::Save(const std::string& target, const std::string& value) {
   staged = value;
   PromptInBackground(std::chrono::milliseconds(0));
   return Status::ok;
+}
+
+Vault::Status Vault::Confirm(const Prompt& prompt) {
+  std::lock_guard prompt_lock(prompt_mutex_);
+  bool create = false;
+  {
+    std::lock_guard lock(mutex_);
+    Document document;
+    if (!ReadFile(document)) return Status::failed;
+    create = document.salt.empty();
+  }
+  if (!prompt(create, [&](const std::string& password) { return TryPassword(create, password); }))
+    return Status::locked;
+  std::lock_guard lock(mutex_);
+  declined_ = {};
+  declined_saves_.clear();
+  return Status::ok;
+}
+
+bool Vault::HasMasterPassword() {
+  std::lock_guard lock(mutex_);
+  Document document;
+  return ReadFile(document) && !document.salt.empty();
+}
+
+Vault::Status Vault::LoadProtection(std::string& state) {
+  std::lock_guard lock(mutex_);
+  Document document;
+  if (!ReadFile(document)) return Status::failed;
+  if (document.protection.empty()) return Status::missing;
+  protected_ = true;
+  if (!KeyMatches(document)) return Status::locked;
+  return Open(key_, kProtectionLabel, document.protection, state) ? Status::ok : Status::failed;
+}
+
+Vault::Status Vault::SaveProtection(const std::string& state) {
+  std::lock_guard lock(mutex_);
+  Document document;
+  if (!ReadFile(document)) return Status::failed;
+  if (!KeyMatches(document)) return Status::locked;
+  document.protection.clear();
+  if (!state.empty()) {
+    const auto sealed = Seal(key_, kProtectionLabel, state);
+    if (!sealed) return Status::failed;
+    document.protection = *sealed;
+  }
+  if (!WriteFile(document)) return Status::failed;
+  protected_ = !state.empty();
+  return Status::ok;
+}
+
+std::string Vault::FileKey() {
+  std::lock_guard lock(mutex_);
+  if (key_.empty()) return {};
+  std::string key(kKeySize, '\0');
+  unsigned size = 0;
+  if (!HMAC(EVP_sha256(), key_.data(), static_cast<int>(key_.size()),
+            reinterpret_cast<const unsigned char*>(kFileKeyLabel), sizeof(kFileKeyLabel) - 1,
+            Bytes(key), &size) || size != kKeySize)
+    return {};
+  return key;
 }
 
 void Vault::AllowSavePrompt() {

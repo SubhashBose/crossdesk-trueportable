@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 
 #include "localization.h"
+#include "portable/protection_ui.h"
 
 #include <utility>
 
@@ -83,6 +84,7 @@ bool WinTray::HandleTrayMessage(MSG* msg) {
                   localization::GetShowMainWindowLabel(language_index_));
       AppendMenuW(menu, MF_STRING, 1003,
                   localization::GetSettingsLabel(language_index_));
+      portable::AppendProtectionItem(menu);
       AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
       AppendMenuW(menu, MF_STRING, 1001,
                   localization::GetExitProgramLabel(language_index_));
@@ -107,6 +109,7 @@ bool WinTray::HandleTrayMessage(MSG* msg) {
       } else if (cmd == 1003) {
         OpenSettings();
       }
+      portable::HandleProtectionItem(cmd);
       break;
     }
   }

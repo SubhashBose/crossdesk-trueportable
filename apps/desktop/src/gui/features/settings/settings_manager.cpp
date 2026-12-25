@@ -32,6 +32,7 @@
 #include "features/gallery/gallery_workspace.h"
 #include "signal_server_settings.h"
 #include "network/lan/lan_identity.h"
+#include "portable/cache_file.h"
 #include "rd_log.h"
 #include "runtime/gui_runtime.h"
 
@@ -187,6 +188,7 @@ bool ReplaceFileAtomically(const std::filesystem::path &temporary,
 
 bool WriteFileAtomically(const std::filesystem::path &target,
                          const void *data, size_t size) {
+  if (const auto saved = portable::SaveCache(target, data, size)) return *saved;
   std::error_code ec;
   const std::filesystem::path parent = target.parent_path();
   if (!parent.empty()) {
@@ -402,7 +404,7 @@ bool SettingsManager::ReadV3Locked() {
     return false;
   }
 #else
-  std::ifstream cache_file(owner_.cache_path_ + "/secure_cache_v3.enc",
+  portable::CacheInput cache_file(owner_.cache_path_ + "/secure_cache_v3.enc",
                            std::ios::binary);
   if (!cache_file) {
     return false;
@@ -437,7 +439,7 @@ bool SettingsManager::ReadV2Locked() {
     return false;
   }
 #else
-  std::ifstream cache_v2_file(owner_.cache_path_ + "/secure_cache_v2.enc",
+  portable::CacheInput cache_v2_file(owner_.cache_path_ + "/secure_cache_v2.enc",
                               std::ios::binary);
   if (!cache_v2_file) {
     return false;
@@ -470,7 +472,7 @@ bool SettingsManager::LoadDeviceStatus() {
     if (!ReadV2Locked()) return false;
   } else if (std::filesystem::exists(cache / "secure_cache.enc")) {
 #ifdef _WIN32
-    std::ifstream file(cache / "secure_cache.enc", std::ios::binary);
+    portable::CacheInput file(cache / "secure_cache.enc", std::ios::binary);
     if (!file.read(reinterpret_cast<char*>(&cache_v1_), sizeof(cache_v1_))) return false;
 #else
     if (!ReadCredentialCache(cache / "secure_cache.enc", &cache_v1_, sizeof(cache_v1_)))
@@ -521,7 +523,7 @@ int SettingsManager::Load() {
     if (!loaded_v1 && HasExistingCredentialCache(owner_.cache_path_))
       CacheReadError(owner_.cache_path_, EINVAL);
 #else
-    std::ifstream cache_v1_file(owner_.cache_path_ + "/secure_cache.enc",
+    portable::CacheInput cache_v1_file(owner_.cache_path_ + "/secure_cache.enc",
                                 std::ios::binary);
     const bool loaded_v1 = static_cast<bool>(cache_v1_file);
     if (loaded_v1)

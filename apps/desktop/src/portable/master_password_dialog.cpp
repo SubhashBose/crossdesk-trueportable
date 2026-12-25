@@ -15,6 +15,7 @@ constexpr WORD kButtonClass = 0x0080, kEditClass = 0x0081, kStaticClass = 0x0082
 struct Request {
   bool create;
   const std::function<std::string(const std::string&)>& submit;
+  MasterPasswordUse use;
   bool accepted = false;
 };
 
@@ -89,6 +90,16 @@ void ShowMessage(HWND dialog, const std::string& text) {
   SetDlgItemTextA(dialog, kMessage, text.c_str());  // Messages are ASCII.
 }
 
+Request& GetRequest(HWND dialog) {
+  return *reinterpret_cast<Request*>(GetWindowLongPtrW(dialog, DWLP_USER));
+}
+
+// At start nothing waits behind the window, and closing it closes CrossDesk.
+void RestartIdleTimer(HWND dialog) {
+  if (GetRequest(dialog).use != MasterPasswordUse::start)
+    SetTimer(dialog, 1, kIdleTimeoutMs, nullptr);
+}
+
 void Submit(HWND dialog, Request& request) {
   auto password = ReadField(dialog, kPassword);
   std::string error;
@@ -119,7 +130,7 @@ INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM wparam, LPARAM lpa
       SetWindowLongPtrW(dialog, DWLP_USER, lparam);
       SendDlgItemMessageW(dialog, kPassword, EM_SETLIMITTEXT, kMaxPassword, 0);
       SendDlgItemMessageW(dialog, kRepeat, EM_SETLIMITTEXT, kMaxPassword, 0);
-      SetTimer(dialog, 1, kIdleTimeoutMs, nullptr);
+      RestartIdleTimer(dialog);
       SetForegroundWindow(dialog);
       SetFocus(GetDlgItem(dialog, kPassword));
       return FALSE;  // Focus is already set.
@@ -128,12 +139,12 @@ INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM wparam, LPARAM lpa
       return TRUE;
     case WM_COMMAND:
       if (HIWORD(wparam) == EN_CHANGE) {
-        SetTimer(dialog, 1, kIdleTimeoutMs, nullptr);
+        RestartIdleTimer(dialog);
       } else if (LOWORD(wparam) == IDOK) {
         // Checking a password takes a moment. Do not let the timer expire then.
         KillTimer(dialog, 1);
-        Submit(dialog, *reinterpret_cast<Request*>(GetWindowLongPtrW(dialog, DWLP_USER)));
-        SetTimer(dialog, 1, kIdleTimeoutMs, nullptr);
+        Submit(dialog, GetRequest(dialog));
+        RestartIdleTimer(dialog);
       } else if (LOWORD(wparam) == IDCANCEL) {
         EndDialog(dialog, IDCANCEL);
       }
@@ -142,32 +153,58 @@ INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM wparam, LPARAM lpa
   return FALSE;
 }
 
+struct Texts {
+  const wchar_t* title;
+  const wchar_t* text;
+  short text_height;  // About 50 characters per line of 9 units.
+  const wchar_t* button;
+};
+
+Texts GetTexts(const Request& request) {
+  switch (request.use) {
+    case MasterPasswordUse::start:
+      return {L"CrossDesk - Unlock",
+              L"Enter the master password to start CrossDesk. Cancel closes it.", 18, L"Unlock"};
+    case MasterPasswordUse::protect:
+      return {L"CrossDesk - Protect device key",
+              L"This encrypts the device key, the trusted devices and the access passwords of this "
+              L"PC. CrossDesk will ask for the master password at every start, and nobody can "
+              L"connect to this PC until you enter it.\n\n"
+              L"It cannot be recovered. Without it, the device ID, the pairings and all saved "
+              L"passwords are lost.",
+              72, L"Protect"};
+    case MasterPasswordUse::unprotect:
+      return {L"CrossDesk - Stop protecting device key",
+              L"Enter the master password to store the device key and access passwords without "
+              L"encryption again.", 18, L"Turn off"};
+    case MasterPasswordUse::saved_passwords:
+      break;
+  }
+  if (request.create)
+    return {L"CrossDesk - Create master password",
+            L"Choose a master password to protect the passwords saved in this folder. "
+            L"It cannot be recovered. Cancel to continue without saving.", 28, L"Create"};
+  return {L"CrossDesk - Unlock passwords",
+          L"Enter the master password to use the passwords saved in this folder.", 18, L"Unlock"};
+}
+
 DWORD WINAPI DialogThread(void* parameter) {
   auto& request = *static_cast<Request*>(parameter);
-  const bool create = request.create;
-  const short bottom = create ? 116 : 78;
-  Template dialog(create ? L"CrossDesk - Create master password" : L"CrossDesk - Unlock passwords",
-                  230, static_cast<short>(bottom + 22));
+  const auto texts = GetTexts(request);
   constexpr DWORD edit = WS_TABSTOP | WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL;
-  if (create) {
-    dialog.Add(kStaticClass, kText,
-               L"Choose a master password to protect the passwords saved in this folder. "
-               L"It cannot be recovered. Cancel to continue without saving.",
-               0, 8, 8, 214, 28);
-    dialog.Add(kStaticClass, 0xFFFF, L"Master password:", 0, 8, 40, 214, 9);
-    dialog.Add(kEditClass, kPassword, L"", edit, 8, 50, 214, 13);
-    dialog.Add(kStaticClass, 0xFFFF, L"Repeat:", 0, 8, 68, 214, 9);
-    dialog.Add(kEditClass, kRepeat, L"", edit, 8, 78, 214, 13);
-  } else {
-    dialog.Add(kStaticClass, kText,
-               L"Enter the master password to use the passwords saved in this folder.",
-               0, 8, 8, 214, 18);
-    dialog.Add(kStaticClass, 0xFFFF, L"Master password:", 0, 8, 30, 214, 9);
-    dialog.Add(kEditClass, kPassword, L"", edit, 8, 40, 214, 13);
+  const auto at = [&](int offset) { return static_cast<short>(8 + texts.text_height + offset); };
+  const short bottom = at(request.create ? 80 : 52);
+  Template dialog(texts.title, 230, static_cast<short>(bottom + 22));
+  dialog.Add(kStaticClass, kText, texts.text, 0, 8, 8, 214, texts.text_height);
+  dialog.Add(kStaticClass, 0xFFFF,
+             request.create ? L"New master password:" : L"Master password:", 0, 8, at(4), 214, 9);
+  dialog.Add(kEditClass, kPassword, L"", edit, 8, at(14), 214, 13);
+  if (request.create) {
+    dialog.Add(kStaticClass, 0xFFFF, L"Repeat:", 0, 8, at(32), 214, 9);
+    dialog.Add(kEditClass, kRepeat, L"", edit, 8, at(42), 214, 13);
   }
   dialog.Add(kStaticClass, kMessage, L"", 0, 8, static_cast<short>(bottom - 18), 214, 10);
-  dialog.Add(kButtonClass, IDOK, create ? L"Create" : L"Unlock",
-             WS_TABSTOP | BS_DEFPUSHBUTTON, 118, bottom, 50, 14);
+  dialog.Add(kButtonClass, IDOK, texts.button, WS_TABSTOP | BS_DEFPUSHBUTTON, 118, bottom, 50, 14);
   dialog.Add(kButtonClass, IDCANCEL, L"Cancel", WS_TABSTOP | BS_PUSHBUTTON, 172, bottom, 50, 14);
   DialogBoxIndirectParamW(GetModuleHandleW(nullptr), dialog.Get(), nullptr, DialogProc,
                           reinterpret_cast<LPARAM>(&request));
@@ -176,8 +213,9 @@ DWORD WINAPI DialogThread(void* parameter) {
 }  // namespace
 
 bool AskMasterPassword(bool create,
-                       const std::function<std::string(const std::string&)>& submit) {
-  Request request{create, submit};
+                       const std::function<std::string(const std::string&)>& submit,
+                       MasterPasswordUse use) {
+  Request request{create, submit, use};
   // The dialog has no owner. Owning a window of a thread that is waiting here
   // would join their input queues and stop both.
   HANDLE thread = CreateThread(nullptr, 0, DialogThread, &request, 0, nullptr);

@@ -23,13 +23,16 @@ jobs:
         run: git init -q . && git fetch -q --depth 1 "$SOURCE" "$GITHUB_SHA" && git checkout -q FETCH_HEAD
       - name: Look for new storage outside the portable folder
         run: python3 scripts/check_portable_storage.py
-      - name: Test the password vault
+      - name: Test the password vault and the protected files
         run: |
           sudo apt-get update && sudo apt-get install -y libssl-dev nlohmann-json3-dev
-          g++ -std=c++17 -Wall -Iapps/desktop/src -Iapps/desktop/src/common \
-            apps/desktop/src/portable/vault.cpp apps/desktop/src/common/private_file.cpp \
-            apps/desktop/tests/portable_vault_test.cpp -lcrypto -o /tmp/portable_vault_test
-          /tmp/portable_vault_test
+          for test in vault protection; do
+            (cd apps/desktop && g++ -std=c++17 -O1 -Wall -Isrc -Isrc/common \
+              src/portable/vault.cpp src/portable/sealed.cpp src/portable/protected_files.cpp \
+              src/portable/protection.cpp src/common/private_file.cpp \
+              "tests/portable_${test}_test.cpp" -lcrypto -o "/tmp/portable_${test}_test")
+            "/tmp/portable_${test}_test"
+          done
 
   temporary-service:
     runs-on: windows-2022

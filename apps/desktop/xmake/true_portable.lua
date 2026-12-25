@@ -9,13 +9,18 @@ function setup_true_portable()
         -- Keep key files usable after the folder moves to another computer.
         target("private_file")
             remove_files("apps/desktop/src/common/private_file.cpp")
-            add_files("apps/desktop/src/portable/private_file_portable.cpp")
+            add_files("apps/desktop/src/portable/private_file_portable.cpp",
+                "apps/desktop/src/portable/protected_files.cpp",
+                "apps/desktop/src/portable/sealed.cpp")
+            add_includedirs("apps/desktop/src")
         target_end()
 
         -- Keep saved passwords in data\vault.json, not in Credential Manager.
         target("desktop_credentials")
             remove_files("apps/desktop/src/common/credential_store.cpp")
             add_files("apps/desktop/src/portable/credential_store_portable.cpp",
+                "apps/desktop/src/portable/protection.cpp",
+                "apps/desktop/src/portable/protection_ui.cpp",
                 "apps/desktop/src/portable/vault.cpp",
                 "apps/desktop/src/portable/master_password_dialog.cpp")
             add_defines("CROSSDESK_PORTABLE=1")
@@ -43,12 +48,19 @@ function setup_true_portable()
         target_end()
     end
 
-    target("portable_vault_test")
-        set_kind("binary")
-        set_default(false)
-        add_deps("private_file")
-        add_packages("nlohmann_json", "openssl3")
-        add_includedirs("apps/desktop/src")
-        add_files("apps/desktop/src/portable/vault.cpp", "apps/desktop/tests/portable_vault_test.cpp")
-    target_end()
+    -- For the unmodified private_file: the tests add the encryption themselves.
+    if not is_config("CROSSDESK_PORTABLE", true) then
+        for _, name in ipairs({"portable_vault_test", "portable_protection_test"}) do
+            target(name)
+                set_kind("binary")
+                set_default(false)
+                add_deps("private_file")
+                add_packages("nlohmann_json", "openssl3")
+                add_includedirs("apps/desktop/src")
+                add_files("apps/desktop/src/portable/protected_files.cpp",
+                    "apps/desktop/src/portable/protection.cpp", "apps/desktop/src/portable/sealed.cpp",
+                    "apps/desktop/src/portable/vault.cpp", "apps/desktop/tests/" .. name .. ".cpp")
+            target_end()
+        end
+    end
 end

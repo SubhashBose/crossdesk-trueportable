@@ -10,16 +10,22 @@
 #include "portable/vault.h"
 #include "rd_log.h"
 
+namespace crossdesk::portable {
+Vault& PasswordVault() {
+  // Never destroyed: a prompt thread may outlive static destruction.
+  static auto& vault = *new Vault(
+      PathManager("CrossDesk").GetConfigPath() / "vault.json",
+      [](bool create, const Vault::Submit& submit) { return AskMasterPassword(create, submit); });
+  return vault;
+}
+
+void AllowSavePrompt() { PasswordVault().AllowSavePrompt(); }
+}  // namespace crossdesk::portable
+
 namespace crossdesk::credential_store {
 namespace {
 using portable::Vault;
-
-Vault& Store() {
-  // Never destroyed: a prompt thread may outlive static destruction.
-  static auto& vault = *new Vault(PathManager("CrossDesk").GetConfigPath() / "vault.json",
-                                  portable::AskMasterPassword);
-  return vault;
-}
+Vault& Store() { return portable::PasswordVault(); }
 }  // namespace
 
 bool Available(Purpose) { return true; }
@@ -51,7 +57,3 @@ bool Remove(Purpose, const std::string& target) {
 }
 
 }  // namespace crossdesk::credential_store
-
-namespace crossdesk::portable {
-void AllowSavePrompt() { credential_store::Store().AllowSavePrompt(); }
-}  // namespace crossdesk::portable
