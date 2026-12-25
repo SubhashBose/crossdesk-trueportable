@@ -66,6 +66,7 @@
 #endif
 #include "platform/native_cursor.h"
 #include "platform/video_renderer.h"
+#include "portable/update_setting.h"
 #include "rendering/slint_video_presenter.h"
 #include "rendering/video_geometry.h"
 #include "rendering/video_frame_diagnostics.h"
@@ -5099,7 +5100,8 @@ bool GuiApplication::IdleForUpdate() {
 #endif
 
 void GuiApplication::PollUpdateCheck() {
-  const bool checked = update_checker_->Poll();
+  const bool checked = (portable::AutomaticUpdateChecks() ||
+      update_checker_->status() == UpdateChecker::Status::Checking) && update_checker_->Poll();
 #if CROSSDESK_HAS_UPDATER
   if (updater_) {
     // The event loop is running and initialization has completed.

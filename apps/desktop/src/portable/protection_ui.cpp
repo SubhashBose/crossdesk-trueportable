@@ -8,12 +8,13 @@
 #include "portable/master_password_dialog.h"
 #include "portable/path_check.h"
 #include "portable/protection.h"
+#include "portable/update_setting.h"
 #include "private_file.h"
 #include "rd_log.h"
 
 namespace crossdesk::portable {
 namespace {
-constexpr UINT kItem = 1090;  // Upstream uses 1001 and up.
+constexpr UINT kItem = 1090, kUpdateItem = 1091;  // Upstream uses 1001 and up.
 std::atomic<bool> changing{false};
 
 Protection& Files() {
@@ -70,9 +71,15 @@ bool UnlockProtectedFiles() {
 void AppendProtectionItem(HMENU menu) {
   AppendMenuW(menu, MF_STRING | (Protection::On() ? MF_CHECKED : MF_UNCHECKED), kItem,
               L"Protect device key...");
+  AppendMenuW(menu, MF_STRING | (AutomaticUpdateChecks() ? MF_CHECKED : MF_UNCHECKED), kUpdateItem,
+              L"Check for updates automatically");
 }
 
 void HandleProtectionItem(int command) {
+  if (command == static_cast<int>(kUpdateItem)) {
+    SetAutomaticUpdateChecks(!AutomaticUpdateChecks());
+    return;
+  }
   // The tray belongs to the UI thread, which must not wait for the window.
   if (command != static_cast<int>(kItem) || changing.exchange(true)) return;
   std::thread([] {

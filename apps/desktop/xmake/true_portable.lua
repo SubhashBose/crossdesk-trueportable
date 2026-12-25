@@ -22,6 +22,7 @@ function setup_true_portable()
                 "apps/desktop/src/portable/path_check.cpp",
                 "apps/desktop/src/portable/protection.cpp",
                 "apps/desktop/src/portable/protection_ui.cpp",
+                "apps/desktop/src/portable/update_setting.cpp",
                 "apps/desktop/src/portable/vault.cpp",
                 "apps/desktop/src/portable/master_password_dialog.cpp")
             add_defines("CROSSDESK_PORTABLE=1")

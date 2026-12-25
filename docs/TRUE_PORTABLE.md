@@ -84,6 +84,18 @@ While it is active, Settings shows the service as installed. Using **Repair**
 there makes it permanent. A permanent service, or one that belongs to another
 copy of CrossDesk, is never replaced or removed.
 
+## Update checks
+
+The portable build does not contact the update server by itself. Right-click the
+tray icon and choose **Check for updates automatically** to turn that on. Then it
+checks at startup and every six hours. **Check for updates** in the About window
+always works.
+
+An update offered there is the upstream version, without the changes described
+here. Build this branch again after merging upstream instead. While automatic
+checks are off, look for new upstream versions from time to time, because they
+can contain security fixes.
+
 ## Still outside the folder
 
 - Received files go to the Desktop unless you choose another folder.

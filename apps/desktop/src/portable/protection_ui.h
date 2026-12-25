@@ -10,7 +10,8 @@ namespace crossdesk::portable {
 #if CROSSDESK_PORTABLE
 // Call before the first private file is read. False: cancelled, exit now.
 bool UnlockProtectedFiles();
-// The tray menu item "Protect device key...", ticked while it is on.
+// The tray menu items "Protect device key..." and "Check for updates
+// automatically" (update_setting.h), ticked while they are on.
 void AppendProtectionItem(HMENU menu);
 void HandleProtectionItem(int command);
 #else
