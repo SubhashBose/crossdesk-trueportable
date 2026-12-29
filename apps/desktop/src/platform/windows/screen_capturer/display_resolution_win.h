@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-#include "../virtual_display/vdd_display.h"
+#include "../virtual_display/windows_display_layout.h"
 #include "../windows_thread_dpi.h"
 #include "display_info.h"
 #include "display_label.h"
@@ -234,11 +234,17 @@ inline bool ResolveWindowsResolutionDisplay(const DisplayInfo &display,
 }
 
 inline bool SameWindowsResolutionMode(const DEVMODEW &mode,
-                                      const DEVMODEW &original) {
+                                      const DEVMODEW &original,
+                                      bool after_restore = false) {
+  // Some drivers report the same 59.94 Hz timing as 59 or 60. Always request
+  // the original timing first. Only tolerate this alias after a successful set.
+  const bool rounded = after_restore &&
+      ((mode.dmDisplayFrequency == 59 && original.dmDisplayFrequency == 60) ||
+       (mode.dmDisplayFrequency == 60 && original.dmDisplayFrequency == 59));
   return mode.dmPelsWidth == original.dmPelsWidth &&
          mode.dmPelsHeight == original.dmPelsHeight &&
          mode.dmBitsPerPel == original.dmBitsPerPel &&
-         mode.dmDisplayFrequency == original.dmDisplayFrequency &&
+         (mode.dmDisplayFrequency == original.dmDisplayFrequency || rounded) &&
          mode.dmDisplayFlags == original.dmDisplayFlags &&
          (!(original.dmFields & DM_DISPLAYORIENTATION) ||
           mode.dmDisplayOrientation == original.dmDisplayOrientation) &&
@@ -261,7 +267,7 @@ inline bool RestoreWindowsResolutionMode(const wchar_t *device, DEVMODEW mode,
   DEVMODEW current{};
   current.dmSize = sizeof(current);
   if (api.enumerate(device, ENUM_CURRENT_SETTINGS, &current) &&
-      SameWindowsResolutionMode(current, mode)) return true;
+      SameWindowsResolutionMode(current, mode, /*after_restore=*/true)) return true;
   LOG_WARN("Display resolution: {} restore verification failed, read {}x{}@{}",
            GetDisplayLabel(device), current.dmPelsWidth, current.dmPelsHeight,
            current.dmDisplayFrequency);
@@ -392,8 +398,12 @@ QueryWindowsDisplayResolutions(const std::vector<DisplayInfo> &displays) {
     info.current = {int(current.dmPelsWidth), int(current.dmPelsHeight)};
     if (!ValidDisplayResolution(info.current))
       continue;
+    const bool managed = IsManagedVddKey(info.display_key);
+    info.independent_resize = managed && info.display_key.find(kVddExtendedKey) == 0;
+    if (managed && info.display_key.find(kVddHeadlessKey) == 0)
+      info.viewport_follow = ViewportFollow::pixel_modes;
     info.supports_virtual_follow = current.dmPosition.x == 0 && current.dmPosition.y == 0 &&
-        !GetSystemMetrics(SM_REMOTESESSION) && !IsManagedVddKey(info.display_key) &&
+        !GetSystemMetrics(SM_REMOTESESSION) && !managed &&
         !IsVddDisplayDevice(device);
     // A mode switch can invalidate the capture handle. Use the current
     // desktop position and verify the output before taking its DPI.
@@ -431,6 +441,43 @@ ApplyWindowsDisplayResolution(const std::vector<DisplayInfo> &displays,
   if (fps && ManagedVddKey(device, &adapter) != key) return false;
   return ApplyWindowsResolutionMode(device.c_str(), change.resolution, {}, before,
       defer_verification, fps, [&] { return SameWindowsResolutionDevice(device, key, adapter); });
+}
+
+inline bool AcquireWindowsExtendedDisplay(VddDisplay& lease, const std::atomic<bool>& cancelled,
+                                          std::string& error,
+                                          VirtualDisplayMode size = kDefaultVirtualDisplayMode) {
+  windows_display::Layout desktop;
+  if (!desktop.Read() || desktop.VddPath(kVddExtendedInstance)) {
+    error = "vdd_original_desktop_unavailable";
+    return false;
+  }
+  VirtualDisplaySettings settings{size};
+  settings.extended_output = true;
+  if (!lease.Acquire(settings, false, &error, cancelled) || cancelled.load()) return false;
+
+  std::lock_guard lock(windows_display_mode_mutex);
+  windows_display::Layout applied;
+  if (!desktop.Extend(applied, [&] { return cancelled.load(); }, size)) {
+    error = "vdd_extend_desktop_failed";
+    return false;
+  }
+  const auto device = FindExtendedVddDeviceName();
+  LUID adapter{};
+  const auto key = ManagedVddKey(device, &adapter);
+  if (device.empty() || key.find(kVddExtendedKey) != 0) {
+    error = "vdd_extension_not_independent";
+    return false;
+  }
+  // The original desktop was verified by connector, including its timings.
+  // Some drivers initially attach at 800x600 regardless of EDID preference.
+  const auto current = [&] {
+    return !cancelled.load() && SameWindowsResolutionDevice(device, key, adapter);
+  };
+  if (current() && ApplyWindowsResolutionMode(device.c_str(),
+      {settings.mode.width, settings.mode.height}, {}, {}, false, VddTargetFrameRate(), current))
+    return true;
+  error = "vdd_extension_mode_failed";
+  return false;
 }
 
 } // namespace crossdesk

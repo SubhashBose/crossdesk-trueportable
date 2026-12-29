@@ -87,7 +87,7 @@ const char* CaptureBackendName(const ScreenCapturer* capturer) {
   return "unavailable";
 }
 
-bool CapturesVddOutput(ScreenCapturer* capturer) {
+bool CapturesVddOutput(ScreenCapturer* capturer, const std::string& expected = {}) {
   if (!capturer) return false;
   const auto displays = capturer->GetDisplayInfoList();
   const int selected = capturer->GetCurrentMonitorIndex();
@@ -96,6 +96,7 @@ bool CapturesVddOutput(ScreenCapturer* capturer) {
   info.cbSize = sizeof(info);
   return displays[selected].handle &&
          GetMonitorInfoW(static_cast<HMONITOR>(displays[selected].handle), &info) &&
+         (expected.empty() || GetDisplayLabel(info.szDevice) == expected) &&
          IsVddDisplayDevice(info.szDevice);
 }
 
@@ -515,6 +516,19 @@ void ScreenCapturerWin::UpdateNativeCursor(ScreenCapturer* backend) {
   native_cursor_transition_.store(false, std::memory_order_release);
 }
 
+bool ScreenCapturerWin::AcquireHeadlessDisplay(const VirtualDisplaySettings& settings) {
+  std::string error;
+  if (virtual_display_.Acquire(settings, &error)) {
+    headless_recovery_.Succeeded();
+    return true;
+  }
+  if (headless_recovery_.RecordFailure(error)) {
+    LOG_WARN("Windows capturer: suspending automatic VDD attempts until reconnect "
+             "or physical display recovery, error={}", error);
+  }
+  return false;
+}
+
 bool ScreenCapturerWin::PrepareUnattendedDisplay() {
   const bool needs_display = virtual_display_.active() ||
                              DetectDisplayPresence() == DisplayPresence::headless;
@@ -530,17 +544,59 @@ bool ScreenCapturerWin::PrepareUnattendedDisplay() {
     return false;
   }
   if (!unattended_host_ || !needs_display) return false;
-  virtual_display_.PrepareAcquire();
-  std::string error;
-  if (!virtual_display_.Acquire(ResolveVirtualDisplaySettings(false), &error)) {
-    LOG_WARN("Cannot prepare unattended capture display: {}", error);
-    return false;
+  // Init and the first Start share the same attempt budget. Revalidating
+  // an existing display must still work on an immediate reconnect.
+  if (!virtual_display_.active()) {
+    const auto now = GetTickCount64();
+    if (!headless_recovery_.RetryAllowed(now)) return false;
+    headless_recovery_.Attempted(now);
   }
+  virtual_display_.PrepareAcquire();
+  if (!AcquireHeadlessDisplay(ResolveVirtualDisplaySettings(false))) return false;
   const auto name = GetDisplayLabel(FindVddDisplayDeviceName());
   std::lock_guard lock(alias_mutex_);
   replacement_display_name_ = name;
   replacement_display_slot_ = name.empty() ? -1 : 0;
   return !name.empty();
+}
+
+bool ScreenCapturerWin::DeferHeadlessCapture() {
+  // A GUI host must not install a driver or prompt for elevation at idle.
+  // Keep an unattended host alive after a failed VDD attempt even if
+  // Windows exposes no compatibility output. Recreating it loses the limit.
+  if ((unattended_host_ && !headless_recovery_.HasFailure()) ||
+      GetWindowsPrivacyOutputState() != PrivacyOutputState::inactive ||
+      GetSystemMetrics(SM_REMOTESESSION) || !IsCurrentProcessSession(WTSGetActiveConsoleSessionId()))
+    return false;
+  bool unknown_empty = false;
+  const auto presence = DetectDisplayPresence(false, false, nullptr, &unknown_empty);
+  if (presence != DisplayPresence::headless && !unknown_empty) return false;
+
+  // Retain negotiated stream IDs across unplug and reconnect. Zero bounds
+  // prevent input and capture on a stale monitor until a backend binds it.
+  std::unique_ptr<ScreenCapturer> previous;
+  {
+    std::lock_guard impl_lock(impl_mutex_);
+    previous = std::move(impl_);
+    dxgi_delivery_.reset();
+    std::lock_guard alias_lock(alias_mutex_);
+    stream_id_alias_.clear();
+    handle_to_canonical_index_.clear();
+    backend_to_canonical_.clear();
+    replacement_display_name_.clear();
+    replacement_display_slot_ = -1;
+    if (canonical_displays_.empty()) {
+      canonical_displays_.emplace_back(nullptr, MakeDisplayStreamId(0), true, 0, 0, 0, 0);
+      monitor_index_.store(0);
+    } else {
+      for (auto& display : canonical_displays_)
+        display = DisplayInfo(nullptr, display.name, display.is_primary, 0, 0, 0, 0);
+    }
+  }
+  ReleaseNativeCursor();
+  last_capture_retry_tick_ = GetTickCount64();
+  LOG_INFO("Windows capturer: waiting for a physical or virtual display");
+  return true;
 }
 
 void ScreenCapturerWin::NotifyPrivacyCapture(bool running) {
@@ -675,6 +731,7 @@ int ScreenCapturerWin::Init(const int fps, cb_desktop_data cb) {
   };
 
   JoinVirtualDisplayThread();
+  headless_recovery_.Reset();
   const bool prepared_display = PrepareUnattendedDisplay();
   impl_.reset();
   const bool headless = DetectDisplayPresence() == DisplayPresence::headless;
@@ -715,6 +772,7 @@ int ScreenCapturerWin::Init(const int fps, cb_desktop_data cb) {
     return 0;
   }
 
+  if (DeferHeadlessCapture()) return 0;
   LOG_ERROR("Windows capturer: DXGI/WGC/GDI initialization failed, ret={}", ret);
   return -1;
 }
@@ -984,7 +1042,7 @@ bool ScreenCapturerWin::PrepareBackend(std::unique_ptr<ScreenCapturer> candidate
   if (start_capture) {
     privacy_virtual_capture_.store(!required_display.empty() &&
         GetWindowsPrivacyOutputState() == PrivacyOutputState::isolated &&
-        CapturesVddOutput(impl_.get()));
+        CapturesVddOutput(impl_.get(), required_display));
   }
   delivery->committed.store(true, std::memory_order_release);
   if (start_capture) LOG_INFO("Windows capturer: started {}", name);
@@ -997,7 +1055,8 @@ bool ScreenCapturerWin::PrepareBackend(std::unique_ptr<ScreenCapturer> candidate
 bool ScreenCapturerWin::StartPreferredBackend(int monitor_index, ScreenCaptureMethod after) {
   bool include = after == ScreenCaptureMethod::Auto;
   if (include) {
-    backend_order_ = WindowsCaptureBackendOrder(prefer_closed_panel_gdi_ &&
+    const bool headless_fallback = headless_recovery_.HasFailure() && pre_privacy_monitor_ < 0;
+    backend_order_ = WindowsCaptureBackendOrder((prefer_closed_panel_gdi_ || headless_fallback) &&
                                                 !virtual_display_.active());
   }
   for (const auto method : backend_order_) {
@@ -1071,7 +1130,6 @@ int ScreenCapturerWin::Start(bool show_cursor) {
   display_return_recovery_.Reset();
   last_virtual_adoption_tick_ = 0;
   physical_display_since_ = 0;
-  headless_recovery_.Reset();
   const bool user_desktop = IsCurrentSessionUserDesktopActive();
   ResetPostSecureDesktopState(!user_desktop);
   // A reconnect can find the guard already active. Preserve the original
@@ -1085,7 +1143,7 @@ int ScreenCapturerWin::Start(bool show_cursor) {
   if (user_desktop) {
     // Input can still reset the display on reconnect. Keep the stopped
     // backend intact until PrepareBackend swaps it under impl_mutex_.
-    if (!display_ready || !StartPreferredBackend(requested_monitor)) {
+    if (!display_ready || (!StartPreferredBackend(requested_monitor) && !DeferHeadlessCapture())) {
       running_.store(false, std::memory_order_relaxed);
       if (pre_privacy_monitor_ >= 0) RestorePrivacyStreamMapping();
       LOG_ERROR("Windows capturer: DXGI/WGC/GDI could not start");
@@ -1100,7 +1158,7 @@ int ScreenCapturerWin::Start(bool show_cursor) {
     LOG_INFO("Windows capturer: deferring normal capture until the user "
              "desktop is available");
   }
-  NotifyPrivacyCapture(user_desktop);
+  NotifyPrivacyCapture(user_desktop && impl_);
   capture_task_ = std::async(std::launch::async,
       &ScreenCapturerWin::SecureDesktopCaptureLoop, this, !user_desktop);
   return 0;
@@ -1146,6 +1204,7 @@ int ScreenCapturerWin::FinishStop() {
   last_capture_progress_tick_.store(0, std::memory_order_relaxed);
   NotifyPrivacyCapture(false);
   JoinVirtualDisplayThread();
+  headless_recovery_.Reset();
   ResetPostSecureDesktopState();
   physical_display_since_ = 0;
   int ret = 0;
@@ -1189,7 +1248,6 @@ void ScreenCapturerWin::BeginVirtualDisplayProvisioning() {
   virtual_display_thread_ = std::thread([this] {
     // A VDD virtual monitor turns the phantom desktop into a real
     // display target, so the GPU backends and a chosen resolution apply.
-    std::string error;
     auto requested = ResolveVirtualDisplaySettings(false);
     if (virtual_display_.active()) {
       // A driver restart may allocate a different DISPLAYn. Rebind with
@@ -1202,12 +1260,8 @@ void ScreenCapturerWin::BeginVirtualDisplayProvisioning() {
           requested.mode = {display.width, display.height};
       }
     }
-    if (virtual_display_.Acquire(requested, &error)) {
+    if (AcquireHeadlessDisplay(requested)) {
       virtual_display_ready_.store(true, std::memory_order_release);
-    } else if (error != "cancelled") {
-      LOG_WARN("Windows capturer: no VDD virtual display ({}); "
-               "will retry while headless",
-               error);
     }
     virtual_display_busy_.store(false, std::memory_order_release);
   });
@@ -1542,6 +1596,9 @@ bool ScreenCapturerWin::RestartCaptureBackendAfterSecureDesktop(bool isolated) {
     NotifyPrivacyCapture(true);
     return true;
   }
+  // End the secure-desktop restart phase so the regular display probe
+  // can provision a monitor if the last one disappeared while locked.
+  if (!isolated && DeferHeadlessCapture()) return true;
   LOG_WARN("Windows capturer: all backend restart attempts failed");
   ReleaseNativeCursor();
   return false;
@@ -1619,7 +1676,7 @@ void ScreenCapturerWin::CheckDisplayPresence(ULONGLONG now) {
     prefer_closed_panel_gdi_ = false;
     const auto name = isolation == PrivacyOutputState::isolated
         ? GetDisplayLabel(FindVddDisplayDeviceName(true)) : std::string{};
-    const bool capturing_target = !name.empty() && CapturesVddOutput(impl_.get());
+    const bool capturing_target = !name.empty() && CapturesVddOutput(impl_.get(), name);
     std::lock_guard lock(alias_mutex_);
     SavePrivacyStreamMappingLocked();
     privacy_virtual_capture_.store(capturing_target && replacement_display_name_ == name);
@@ -1670,7 +1727,7 @@ void ScreenCapturerWin::CheckDisplayPresence(ULONGLONG now) {
           replacement_display_name_ != GetDisplayLabel(physical_device);
     }
     if (physical_present && (owns_display || physical_binding_changed ||
-                             physical_mode_recovery_pending_)) {
+                             physical_mode_recovery_pending_ || headless_recovery_.HasFailure())) {
       // Debounce a hotplug before removing the fallback that is still carrying
       // the stream. This runs on the management thread, never a frame callback.
       if (physical_display_since_ == 0) physical_display_since_ = now;
@@ -1681,6 +1738,13 @@ void ScreenCapturerWin::CheckDisplayPresence(ULONGLONG now) {
       return;
     }
     physical_display_since_ = 0;
+    if (headless && !owns_display && headless_recovery_.HasFailure()) {
+      // A lost VDD may have used another DISPLAYn. Don't require the
+      // compatibility backend to bind to that removed source.
+      std::lock_guard lock(alias_mutex_);
+      replacement_display_name_.clear();
+      replacement_display_slot_ = -1;
+    }
     // A lid transition can preserve the same DISPLAYn in CCD. Switch once
     // when the panel disappears, and return to the normal order on reattach.
     if (desktop_available && !headless && !owns_display && impl_ &&
@@ -1704,7 +1768,7 @@ void ScreenCapturerWin::CheckDisplayPresence(ULONGLONG now) {
     std::lock_guard lock(alias_mutex_);
     target_ready = !current.empty() && current == replacement_display_name_;
   }
-  const bool missing = headless || (console_unknown && unknown_empty && using_gdi) ||
+  const bool missing = headless || (console_unknown && unknown_empty && (using_gdi || !impl_)) ||
                        (owns_display && !target_ready);
   if (headless_recovery_.ShouldProvision(now, missing, provisioning, target_ready)) {
     if (!running_.load(std::memory_order_relaxed)) return;
@@ -1795,8 +1859,9 @@ void ScreenCapturerWin::CheckCaptureProgress(ULONGLONG now) {
   // outputs. Resume normal recovery once the isolated backend is bound.
   if (pre_privacy_monitor_ >= 0 && !privacy_virtual_capture_.load()) return;
   if (!impl_) {
-    // Both fallbacks failed after retiring DXGI. Keep retrying in the normal
-    // backend order without spinning on every management tick.
+    // Headless startup and failed DXGI recovery can both leave no backend.
+    // Let the provisioning worker finish before binding the new output.
+    if (virtual_display_busy_.load(std::memory_order_acquire)) return;
     if (now < last_capture_retry_tick_ || now - last_capture_retry_tick_ < kCaptureStallTimeoutMs)
       return;
     last_capture_retry_tick_ = now;

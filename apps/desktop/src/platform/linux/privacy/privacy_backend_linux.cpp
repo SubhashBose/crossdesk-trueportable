@@ -100,8 +100,7 @@ class LinuxPrivacyBackend final : public PrivacyBackend {
   }
 
   void UpdateText(const PrivacyScreenText& text) override {
-    if (socket_ >= 0 && !Send(text.allow_local_unlock ? LinuxPrivacyCommand::allow_local_unlock
-                                                    : LinuxPrivacyCommand::forbid_local_unlock))
+    if (socket_ >= 0 && !Send(LinuxPrivacyCommand::set_unlock_shortcut, text.unlock_shortcut))
       failure_ = "Cannot update the local privacy unlock setting";
   }
   void Recover() override {
@@ -230,10 +229,10 @@ class LinuxPrivacyBackend final : public PrivacyBackend {
         "Linux privacy guard disconnected; local protection is unavailable";
     // Only the guard can confirm restoration of saved gamma ramps.
   }
-  bool Send(LinuxPrivacyCommand command) {
+  bool Send(LinuxPrivacyCommand command, int shortcut = 0) {
     if (socket_ < 0) return false;
-    if (send(socket_, &command, sizeof(command), MSG_NOSIGNAL) ==
-        sizeof(command))
+    const LinuxPrivacyRequest request{command, shortcut};
+    if (send(socket_, &request, sizeof(request), MSG_NOSIGNAL) == sizeof(request))
       return true;
     if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) LostGuard();
     return false;

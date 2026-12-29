@@ -1,7 +1,6 @@
 #include "features/file_transfer/file_transfer_manager.h"
 
 #include <algorithm>
-#include <limits>
 #include <random>
 #include <string_view>
 #include <thread>
@@ -52,6 +51,20 @@ FileTransferManager::FileTransferManager(GuiRuntime& owner)
         }),
       writer_([this] { WriteIncoming(); }) {}
 FileTransferManager::~FileTransferManager() { Shutdown(); }
+
+uint32_t FileTransferManager::ListBrowserDirectory(const std::string& remote,
+                                                 const std::string& path, bool local) {
+#ifdef __OHOS__
+  // Harmony has no browsable process home. Use the same granted folder or
+  // sandbox inbox as incoming files, never as a directory requested from a peer.
+  if (local && path.empty()) {
+    auto folder = owner_.config_center_->GetFileTransferSavePath();
+    if (folder.empty()) folder = PathToUtf8(FileReceiver::GetDefaultDesktopPath());
+    return browser_.List(remote, folder, true);
+  }
+#endif
+  return browser_.List(remote, path, local);
+}
 
 bool FileTransferManager::ReserveFile(const std::string& remote, uint32_t id,
                                       const std::filesystem::path& directory, const std::string& name) {
@@ -173,15 +186,9 @@ void FileTransferManager::ProcessQueue(std::shared_ptr<RemoteSession> props) {
               peer, data, size, file.file_label.c_str(), wire_id.data(), wire_id.size());
           return result == MiniRtcSendWouldBlock ? file_transfer::kRetryLater : result;
         }, file_transfer::Session::Progress{}, file_transfer::Options{false, false, 0, true});
-    state.file_sent_bytes_ = 0; state.file_total_bytes_ = 0; state.file_send_rate_bps_ = 0;
+    state.file_sent_bytes_ = 0; state.file_total_bytes_ = 0;
     state.current_file_id_ = id;
-    const auto started_at = std::chrono::steady_clock::now();
-    auto next_rate_update = started_at + std::chrono::seconds(1);
-    {
-      std::lock_guard lock(state.file_transfer_mutex_);
-      state.file_send_start_time_ = state.file_send_last_update_time_ = started_at;
-      state.file_send_last_bytes_ = 0;
-    }
+    TransferRateSampler rate{std::chrono::steady_clock::now()};
     bool cancelled = false;
     {
       std::lock_guard lock(state.file_transfer_list_mutex_);
@@ -237,12 +244,11 @@ void FileTransferManager::ProcessQueue(std::shared_ptr<RemoteSession> props) {
         const bool pumped = session->Pump();
         progress = session->Snapshot();
         const auto now = std::chrono::steady_clock::now();
-        const bool rate_due = now >= next_rate_update;
-        if (progress.acknowledged != previous || rate_due ||
+        // Keep progress responsive to every ACK, but sample even during stalls.
+        if (progress.acknowledged != previous || rate.Due(now) ||
             progress.status != file_transfer::Status::Sending) {
-          UpdateProgress(state, progress, now);
+          UpdateProgress(state, progress, rate.Update(now, progress.acknowledged));
           previous = progress.acknowledged;
-          if (rate_due) next_rate_update = now + std::chrono::seconds(1);
         }
         if (progress.status != file_transfer::Status::Sending) break;
         if (!pumped) {
@@ -267,7 +273,7 @@ void FileTransferManager::ProcessQueue(std::shared_ptr<RemoteSession> props) {
                         : FileTransferState::FileTransferStatus::Failed;
         info.receiver_at_limit = !cancelled &&
             std::string_view(progress.failure) == file_transfer::kIncomingLimitFailure;
-        info.rate_bps = 0;
+        info.rates = {};
         if (info.status == FileTransferState::FileTransferStatus::Completed) info.sent_bytes = info.file_size;
         break;
       }
@@ -284,7 +290,7 @@ void FileTransferManager::ProcessQueue(std::shared_ptr<RemoteSession> props) {
       }
       state.file_transfer_window_visible_ = false;
       state.file_sent_bytes_ = 0; state.file_total_bytes_ = 0;
-      state.file_send_rate_bps_ = 0; state.current_file_id_ = 0;
+      state.current_file_id_ = 0;
     } else state.file_transfer_window_visible_ = true;
     state.file_sending_ = false;
     // Only the worker advances the queue, after all sends for this file drained.
@@ -293,30 +299,11 @@ void FileTransferManager::ProcessQueue(std::shared_ptr<RemoteSession> props) {
 }
 
 void FileTransferManager::UpdateProgress(FileTransferState& state,
-    const file_transfer::SendState& progress,
-    std::chrono::steady_clock::time_point now) {
+    const file_transfer::SendState& progress, TransferRates rates) {
   state.file_sent_bytes_ = progress.acknowledged; state.file_total_bytes_ = progress.total;
-  uint32_t rate = state.file_send_rate_bps_.load();
-  {
-    std::lock_guard lock(state.file_transfer_mutex_);
-    const auto elapsed = now - state.file_send_last_update_time_;
-    // Progress follows every ACK; speed uses one full sample per second for
-    // this file. Sample even without new ACKs so a stalled transfer reads zero.
-    if (elapsed >= std::chrono::seconds(1)) {
-      const double seconds = std::chrono::duration<double>(elapsed).count();
-      const auto bytes = progress.acknowledged >= state.file_send_last_bytes_
-          ? progress.acknowledged - state.file_send_last_bytes_ : 0;
-      const double measured = bytes * 8.0 / seconds;
-      rate = static_cast<uint32_t>((std::min)(measured,
-          static_cast<double>((std::numeric_limits<uint32_t>::max)())));
-      state.file_send_rate_bps_ = rate;
-      state.file_send_last_bytes_ = progress.acknowledged;
-      state.file_send_last_update_time_ = now;
-    }
-  }
   std::lock_guard lock(state.file_transfer_list_mutex_);
   for (auto& info : state.file_transfer_list_) if (info.file_id == progress.id) {
-    info.sent_bytes = progress.acknowledged; info.file_size = progress.total; info.rate_bps = rate;
+    info.sent_bytes = progress.acknowledged; info.file_size = progress.total; info.rates = rates;
     break;
   }
 }
@@ -329,7 +316,7 @@ bool FileTransferManager::CancelSend(uint32_t file_id) {
       if (info.file_id != file_id || info.receiving) continue;
       if (info.status != Status::Queued && info.status != Status::Sending) return false;
       info.status = info.status == Status::Queued ? Status::Cancelled : Status::Cancelling;
-      info.rate_bps = 0;
+      info.rates = {};
       return true;
     }
     return false;
@@ -388,8 +375,7 @@ void FileTransferManager::UpdateReceiveProgress(
     files.push_back(std::move(info));
   }
   auto& info = files[found->second];
-  receive_rate_samples_.try_emplace(info.file_id,
-      ReceiveRateSample{std::chrono::steady_clock::now(), 0});
+  rate_samples_.try_emplace(info.file_id, std::chrono::steady_clock::now());
   if (!progress.name.empty()) info.file_name = progress.name;
   if (progress.total || !info.file_size) info.file_size = progress.total;
   info.sent_bytes = progress.received;
@@ -405,8 +391,8 @@ void FileTransferManager::UpdateReceiveProgress(
     case file_transfer::ReceiveStatus::Cancelled: info.status = Status::Cancelled; break;
   }
   if (info.status != Status::Receiving) {
-    info.rate_bps = 0;
-    receive_rate_samples_.erase(info.file_id);
+    info.rates = {};
+    rate_samples_.erase(info.file_id);
     notifications.erase(found);
   }
 }
@@ -560,7 +546,7 @@ void FileTransferManager::ArchiveSession(const std::shared_ptr<RemoteSession>& s
     auto& saved = archived_uploads_[file.file_id];
     saved = file;
     if (saved.status != Status::Completed && saved.status != Status::Cancelled) saved.status = Status::Failed;
-    saved.rate_bps = 0;
+    saved.rates = {};
   }
 }
 
@@ -578,16 +564,8 @@ void FileTransferManager::Poll() {
   const auto now = std::chrono::steady_clock::now();
   std::lock_guard lock(received_state_.file_transfer_list_mutex_);
   for (auto& info : received_state_.file_transfer_list_) {
-    const auto sample = receive_rate_samples_.find(info.file_id);
-    if (sample == receive_rate_samples_.end()) continue;
-    const auto elapsed = now - sample->second.updated;
-    if (elapsed < std::chrono::seconds(1)) continue;
-    const double seconds = std::chrono::duration<double>(elapsed).count();
-    const auto bytes = info.sent_bytes >= sample->second.bytes
-        ? info.sent_bytes - sample->second.bytes : 0;
-    info.rate_bps = static_cast<uint32_t>((std::min)(bytes * 8.0 / seconds,
-        static_cast<double>((std::numeric_limits<uint32_t>::max)())));
-    sample->second = {now, info.sent_bytes};
+    if (const auto sample = rate_samples_.find(info.file_id); sample != rate_samples_.end())
+      info.rates = sample->second.Update(now, info.sent_bytes);
   }
 }
 
@@ -758,6 +736,7 @@ void FileTransferManager::ObserveTransfer(const std::string& remote, const FileB
   }
   if (op == "legacy" || summary.legacy) {
     // Peers that do not echo operation IDs still report ordinary per-file progress.
+    rate_samples_.erase(task.file_id);
     batches_.erase(batch);
     return;
   }
@@ -822,6 +801,7 @@ FileTransferManager::TransferTasks(const std::string& remote) {
       if (!batch.batch->legacy && (remote.empty() || batch.remote_id == remote))
         groups.emplace(batch.file_id, batch);
   }
+  if (groups.empty()) return files;
   std::map<uint32_t, size_t> observed;
   for (const auto& file : files) {
     const auto found = groups.find(file.parent_id);
@@ -831,13 +811,25 @@ FileTransferManager::TransferTasks(const std::string& remote) {
     ++observed[file.parent_id];
     if (!progress.scanned) group.file_size += file.file_size;
     group.sent_bytes += file.sent_bytes;
-    group.rate_bps = static_cast<uint32_t>(std::min<uint64_t>(UINT32_MAX,
-        uint64_t(group.rate_bps) + file.rate_bps));
+    if (file.Transferring()) {
+      ++progress.transferring;
+      group.rates.current_bps += file.rates.current_bps;
+      group.rates.eta_bps += file.rates.eta_bps;
+      group.rates.stalled |= file.rates.stalled;
+    }
+    progress.waiting += file.status == Status::Queued;
+    progress.cancelling += file.status == Status::Cancelling;
     progress.completed += file.status == Status::Completed;
     progress.failed += file.status == Status::Failed;
     group.receiver_at_limit |= file.receiver_at_limit;
     progress.cancelled += file.status == Status::Cancelled;
+    if (file.status == Status::Failed || file.status == Status::Cancelled ||
+        file.status == Status::Cancelling)
+      progress.skipped_bytes += file.RemainingBytes();
   }
+  files.reserve(files.size() + groups.size());
+  const auto now = std::chrono::steady_clock::now();
+  std::lock_guard lock(received_state_.file_transfer_list_mutex_);
   for (auto& [id, group] : groups) {
     auto& progress = *group.batch;
     const auto count = observed[id];
@@ -850,7 +842,21 @@ FileTransferManager::TransferTasks(const std::string& remote) {
       progress.failed += progress.files - count;
       group.status = !progress.error.empty() || progress.failed ? Status::Failed
           : progress.cancelled ? Status::Cancelled : Status::Completed;
-    } else if (progress.scanned || count) group.status = group.receiving ? Status::Receiving : Status::Sending;
+    } else if (progress.transferring) {
+      group.status = group.receiving ? Status::Receiving : Status::Sending;
+    } else if (progress.cancelling) {
+      group.status = Status::Cancelling;
+    }
+    // A sequence of small files can finish each file before its first rate sample.
+    // Measure the whole batch across file boundaries, including idle intervals.
+    if (progress.files > 1) {
+      if (group.Transferring() || (group.status == Status::Queued && group.sent_bytes)) {
+        auto& sample = rate_samples_.try_emplace(id, now, group.sent_bytes, group.rates).first->second;
+        group.rates = sample.Update(now, group.sent_bytes);
+      } else {
+        rate_samples_.erase(id);
+      }
+    }
     files.push_back(std::move(group));
   }
   return files;
@@ -928,7 +934,7 @@ void FileTransferManager::FinishRemoteFile(PeerEventHandler* handler, const std:
   auto& file = received_state_.file_transfer_list_[row];
   if (file.status != Status::Completed) {
     file.status = status == "cancelled" ? Status::Cancelled : Status::Failed;
-    file.rate_bps = 0;
+    file.rates = {};
   }
 }
 

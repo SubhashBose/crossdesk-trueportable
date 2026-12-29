@@ -176,7 +176,6 @@ inline int ApplyMainWindowStrings(
   strings.set_slint_backend_hint(Text(localization::slint_backend_hint[language]));
   strings.set_desktop_rate_control(Text(localization::desktop_rate_control[language]));
   strings.set_desktop_rate_control_hint(Text(localization::desktop_rate_control_hint[language]));
-  strings.set_use_remote_cursor(Text(localization::use_remote_cursor[language]));
   strings.set_clipboard_sync(Text(localization::clipboard_sync[language]));
   strings.set_clipboard_sync_hint(Text(localization::clipboard_sync_hint[language]));
   strings.set_pause_video_when_minimized(
@@ -226,6 +225,7 @@ inline int ApplyMainWindowStrings(
   strings.set_auto_install_updates(Text(localization::auto_install_updates[language]));
   strings.set_auto_install_updates_hint(Text(localization::auto_install_updates_hint[language]));
   strings.set_save_remote_previews(Text(localization::save_remote_previews[language]));
+  strings.set_confirm_file_transfer_close(Text(localization::Literal("关闭独立文件传输窗口前确认", language)));
   strings.set_unknown_platform(Text(localization::unknown_platform[language]));
   strings.set_privacy_local_unlock(Text(localization::privacy_local_unlock[language]));
   strings.set_auto_virtual_display(Text(localization::auto_virtual_display[language]));
@@ -388,6 +388,17 @@ inline int ApplyStreamWindowStrings(
   strings.set_send_shortcut(Text(localization::send_shortcut[language]));
   strings.set_resume_control(Text(localization::Literal("恢复控制", language)));
   strings.set_settings(Text(localization::settings[language]));
+  const auto cursor_shortcut = shortcuts::Label(bindings[shortcuts::CycleCursor]);
+  strings.set_cycle_cursor(Text(localization::Literal("切换光标模式", language) +
+      (cursor_shortcut.empty() ? "" : " (" + cursor_shortcut + ")")));
+  strings.set_cursor_modes(std::make_shared<slint::VectorModel<slint::SharedString>>(
+      std::vector{Text(localization::Literal("主控端光标", language)),
+                  Text(localization::Literal("被控端光标", language)),
+                  Text(localization::Literal("隐藏光标", language))}));
+  strings.set_cursor_mode_notices(std::make_shared<slint::VectorModel<slint::SharedString>>(
+      std::vector{Text(localization::Literal("使用主控端光标", language)),
+                  Text(localization::Literal("使用被控端光标", language)),
+                  Text(localization::Literal("光标已隐藏", language))}));
   strings.set_game_mode(Text(localization::Literal("游戏模式", language)));
   const auto exit_shortcut = shortcuts::Label(bindings[shortcuts::ExitGame]);
   strings.set_exit_game_mode(Text(localization::Literal("退出游戏模式", language) +
@@ -419,6 +430,7 @@ inline int ApplyStreamWindowStrings(
       Text(localization::video_settings_unavailable[language]));
   strings.set_video_quality(Text(localization::video_quality[language]));
   strings.set_frame_rate(Text(localization::video_frame_rate[language]));
+  strings.set_follow_controller_window(Text(localization::follow_controller_resolution[language]));
   strings.set_remote_resolution(Text(localization::resolution[language]));
   strings.set_adaptation_policy(
       Text(localization::video_adaptation_policy[language]));

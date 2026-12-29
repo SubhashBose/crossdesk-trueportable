@@ -47,29 +47,42 @@ inline std::optional<DisplayResolution> MacDisplayPixelSize(CGDisplayModeRef mod
   return DisplayResolution{int(width), int(height)};
 }
 
+inline std::string MacDisplayUuid(CGDirectDisplayID id) {
+  CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(id);
+  if (!uuid)
+    return {};
+  CFStringRef uuid_string = CFUUIDCreateString(nullptr, uuid);
+  CFRelease(uuid);
+  if (!uuid_string)
+    return {};
+  char value[128]{};
+  const bool valid = CFStringGetCString(uuid_string, value, sizeof(value),
+                                        kCFStringEncodingUTF8);
+  CFRelease(uuid_string);
+  return valid ? value : "";
+}
+
 inline bool ResolveMacResolutionDisplay(const DisplayInfo &display,
                                         CGDirectDisplayID &id,
-                                        std::string &key) {
+                                        std::string &key,
+                                        std::string *uuid = nullptr) {
   id = static_cast<CGDirectDisplayID>(
       reinterpret_cast<uintptr_t>(display.handle));
   // A retired ID can return UINT32_MAX for both queries. Requesting its
   // UUID then produces an "Invalid display" error in SkyLight on every poll.
   if (!id || CGDisplayIsOnline(id) != 1 || CGDisplayIsActive(id) != 1)
     return false;
-  CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(id);
-  if (!uuid)
-    return false;
-  CFStringRef uuid_string = CFUUIDCreateString(nullptr, uuid);
-  CFRelease(uuid);
-  if (!uuid_string)
-    return false;
-  char value[128]{};
-  const bool valid = CFStringGetCString(uuid_string, value, sizeof(value),
-                                        kCFStringEncodingUTF8);
-  CFRelease(uuid_string);
-  if (!valid)
-    return false;
+  if (MacHeadlessDisplay::IsExtension(id)) {
+    // WindowServer assigns a new UUID when the mode table is replaced.
+    key = "CrossDeskMac/Extended";
+    if (uuid) uuid->clear();
+    return true;
+  }
+  auto value = MacDisplayUuid(id);
+  if (value.empty()) return false;
+  // Keep the instance ID for live requests, rollback and unplug detection.
   key = std::to_string(id) + "|" + value;
+  if (uuid) *uuid = std::move(value);
   return true;
 }
 
@@ -202,21 +215,23 @@ private:
 inline std::vector<DisplayResolutionInfo>
 QueryMacDisplayResolutions(const std::vector<DisplayInfo> &displays) {
   std::vector<DisplayResolutionInfo> result;
+  std::map<CGDirectDisplayID, std::string> uuids;
   for (int index = 0;
        index < int(displays.size()) && index < kMaxResolutionDisplays;
        ++index) {
     DisplayResolutionInfo info;
     info.display_id = index;
     CGDirectDisplayID id = 0;
-    if (!ResolveMacResolutionDisplay(displays[index], id, info.display_key))
+    if (!ResolveMacResolutionDisplay(displays[index], id, info.display_key, &info.preference_key))
       continue;
+    if (!info.preference_key.empty()) uuids.emplace(id, info.preference_key);
     MacResolutionModes modes(id);
     info.current = MacDisplayResolution(modes.current);
     info.pixel_size = MacDisplayPixelSize(modes.current);
     if (!ValidDisplayResolution(info.current)) {
-      // Newly registered headless displays can already be capturable
+      // Newly registered virtual displays can already be capturable
       // while CoreGraphics still withholds their mode list.
-      if (!MacHeadlessDisplay::NameFor(id)) continue;
+      if (!MacHeadlessDisplay::NameFor(id) && !MacHeadlessDisplay::IsExtension(id)) continue;
       const auto bounds = CGDisplayBounds(id);
       if (CGRectIsEmpty(bounds)) continue;
       info.current = {int(bounds.size.width), int(bounds.size.height)};
@@ -234,6 +249,22 @@ QueryMacDisplayResolutions(const std::vector<DisplayInfo> &displays) {
     }
     result.push_back(std::move(info));
   }
+  // Include online screens omitted by capture (e.g. sleeping or mirrored
+  // panels). Without a complete snapshot, keep exact instance matching.
+  std::vector<CGDirectDisplayID> online;
+  bool complete = GetMacOnlineDisplays(online);
+  std::map<std::string, int> counts;
+  for (const auto id : online) {
+    auto &uuid = uuids[id];
+    if (uuid.empty() && CGDisplayIsOnline(id) == 1) uuid = MacDisplayUuid(id);
+    if (uuid.empty()) complete = false;
+    else ++counts[uuid];
+  }
+  // A captured ID that vanished during enumeration also invalidates the snapshot.
+  if (uuids.size() != online.size()) complete = false;
+  for (auto &info : result)
+    if (!info.preference_key.empty() && (!complete || counts[info.preference_key] != 1))
+      info.preference_key = std::string(kMacDisplayInstancePrefix) + info.display_key;
   return result;
 }
 
@@ -313,7 +344,7 @@ CaptureMacDisplayResolution(const std::vector<DisplayInfo> &displays,
   if (!original)
     return {};
   const bool headless = MacHeadlessDisplay::NameFor(id) != nullptr;
-  const bool temporary = MacHeadlessDisplay::IsPrivacyDisplay(id);
+  const bool temporary = MacHeadlessDisplay::IsPrivacyDisplay(id) || MacHeadlessDisplay::IsExtension(id);
   return [display, key, original, headless, temporary] {
     CGDirectDisplayID id = 0;
     std::string current_key;

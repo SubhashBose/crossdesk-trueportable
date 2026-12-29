@@ -87,6 +87,7 @@ public:
                               size_t size, char* response, size_t capacity,
                               void* user_data);
   static void OnIceFailure(MiniRtcIceFailure failure, const char* id, size_t size, void* context);
+  static void OnRenegotiation(const MiniRtcRenegotiationEvent* event, void* context);
   static void OnConnectionStatus(MiniRtcConnectionStatus status, const char *user_id,
                                  size_t user_id_size, void *user_data);
   static void OnNetStatusReport(const char *client_id, size_t client_id_size,
@@ -99,6 +100,8 @@ private:
 #ifdef _WIN32
   friend class GuiRuntime;
   friend class DeviceRegistration;
+  std::string presence_id_;
+  std::atomic<bool> presence_connected_{false};
   // Immutable for the lifetime of this admission's SDK callback context.
   std::string endpoint_id_, endpoint_device_;
   uint64_t endpoint_epoch_ = 0;

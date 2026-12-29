@@ -42,7 +42,7 @@ The controller responds to the shared Ed25519 challenge protocol. Its signing se
 
 ## Wake on LAN
 
-Open **Recent connections → … → Wake on LAN**. The [Windows wake guide](../../docs/USER_GUIDE_EN.md#wake-on-lan) covers adapter sharing, relay authorization and reconnecting. A paired desktop relay works with the usual iOS signing configuration.
+**Wake on LAN is hidden in the current iOS build.** Signing with the multicast entitlement alone does not expose the menu item. For builds that show it, see the [Windows wake guide](../../docs/USER_GUIDE_EN.md#wake-on-lan) for adapter sharing and relay authorization. A paired desktop relay works with the usual iOS signing configuration.
 
 For local UDP broadcast on a physical device, enable the [multicast entitlement](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy) for the App ID and use a provisioning profile that includes it. Set **Code Signing Entitlements** to `CrossDeskMobile/WakeOnLAN.entitlements` on the app target, or append `CODE_SIGN_ENTITLEMENTS=CrossDeskMobile/WakeOnLAN.entitlements` to the signed device build command. If using an existing entitlement file, merge the multicast key into it. The default build leaves this restricted entitlement off. Allow Local Network access when prompted.
 
@@ -686,8 +686,9 @@ a data-channel problem:
    either orientation to see all metrics.
 2. **Audio:** play continuous sound on the remote computer, then toggle the
    speaker button. Audio is Opus-decoded by MiniRTC and played as 48 kHz stereo
-   16-bit PCM through `AVAudioEngine`.
-3. **Clipboard.** Open **Clipboard** in the floating menu and enable **Auto-sync clipboard text both ways** for this session. Copy text in another app, return to CrossDesk, allow pasting if prompted and paste on the remote computer. Copy there while CrossDesk is active to paste in a local app. Sync starts with the next copy and turns off in **View only** or on disconnect. For manual transfer, type text or tap **Paste from this device**, then **Send text**. Focus the destination and tap **Paste to remote**. Tap **Copy to this device** to use received text locally. Each transfer supports up to 128 KiB of UTF-8 text.
+   16-bit PCM through `AVAudioEngine`. CrossDesk remembers your mute setting
+   and the floating button’s docking side and relative height across sessions.
+3. **Clipboard.** **Auto-sync clipboard text both ways** is on by default. You can turn it off in **Settings → Clipboard** or in **Clipboard** in the floating menu. CrossDesk remembers your choice. Sync starts with the next copy after connecting or leaving **View only**. Copy text in another app, return to CrossDesk, allow pasting if prompted and paste on the remote computer. Copy there while CrossDesk is active to paste in a local app. For manual transfer, type text or tap **Paste from this device**, then **Send text**. Focus the destination and tap **Paste to remote**. Tap **Copy to this device** to use received text locally. Each transfer supports up to 128 KiB of UTF-8 text.
 4. **Displays:** open the display menu, switch every listed monitor, and check
    that the selected monitor appears and the displayed resolution updates
    after a new key frame.

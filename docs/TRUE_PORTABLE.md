@@ -100,6 +100,9 @@ can contain security fixes.
 
 - Received files go to the Desktop unless you choose another folder.
 - Temporary files for clipboard transfers and the privacy screen use `%TEMP%`.
+- While a virtual display starts, its driver may read a display mode list from
+  `C:\VirtualDisplayDriver` or `C:\Windows\Temp\CrossDeskVDD`, sometimes through a
+  temporary `HKLM\SOFTWARE\MikeTheTech` key. CrossDesk removes them right after.
 - The permanent Lock Screen Service and the display and audio drivers are
   registered in Windows, and only when you use those features.
 

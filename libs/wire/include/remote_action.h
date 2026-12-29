@@ -17,6 +17,7 @@
 #include <remote_cursor_shape.h>
 #include <video_frame_rates.h>
 #include <display_resolution.h>
+#include <display_stream_id.h>
 
 namespace crossdesk {
 
@@ -47,6 +48,8 @@ enum ControlType {
   disconnect_lock_request = 22,
   disconnect_lock_result = 23,
   text_focus = 24,
+  create_virtual_display = 25,
+  virtual_display_result = 26,
 };
 
 enum class TextFocusState { unknown, editable, not_editable, secure };
@@ -253,6 +256,7 @@ struct HostInfo {
   bool supports_precise_wheel;
   bool supports_side_buttons;
   bool supports_display_windows;
+  bool can_create_virtual_display;
   bool supports_display_input;
   bool supports_separate_display_cursor;
   bool display_windows_reported;  // The host explicitly advertised support or lack of it.
@@ -276,6 +280,7 @@ struct HostInfo {
   // A controller advertises this after its cursor receiver is ready.
   bool supports_cursor_image;
   bool wayland_share_ended;  // The host needs a new portal session to resume capture.
+  bool vdd_unavailable;  // Windows could not activate a virtual display for this session.
 };
 
 struct ServiceStatus {
@@ -369,6 +374,15 @@ struct RemoteAction {
   // Zero means that no session is attached during the handoff.
   std::optional<int> active_display;
   std::optional<uint32_t> capture_epoch;
+  int display_updates_version = 0;
+  uint64_t display_revision = 0;
+  uint64_t view_epoch = 0;
+  uint64_t binding = 0;
+  uint64_t selection_request = 0;
+  bool selection_accepted = false;
+  std::vector<RemoteDisplayBinding> display_bindings;
+  uint32_t virtual_display_request = 0;
+  int virtual_display_slot = -1;  // A negative result means creation failed.
   uint32_t lock_request_id = 0;
   bool lock_accepted = false;
 
@@ -382,6 +396,8 @@ struct RemoteAction {
   int mouse_display = -1;  // An absolute pointer target, or the host-selected display.
   // An absolute left release can request a minimum press for polling apps.
   bool mouse_click_compatibility = false;
+  // Synthetic Escape for an owned drag, including hosts without display revisions.
+  bool drag_escape = false;
 
   // Committed UTF-8 text. Kept outside the POD union for automatic ownership.
   std::string text;

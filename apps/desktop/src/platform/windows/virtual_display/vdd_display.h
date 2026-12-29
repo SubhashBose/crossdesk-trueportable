@@ -24,7 +24,9 @@ namespace crossdesk {
 
 DWORD InstallVddDriver(std::string* error);
 DWORD UninstallVddDriver(std::string* error);
+void RetireLegacyDisplayAfterVddAttach();
 
+bool HasVddPackage();
 bool IsVddDriverStaged();
 
 // Two controller hints plus the size used before a local replacement.
@@ -37,6 +39,10 @@ struct VirtualDisplaySettings {
   VddViewportModes recent_modes{};  // Session-local, never persisted.
   // A separate, replaceable IDD while Privacy retains the isolated desktop.
   bool viewport_output = false;
+  bool extended_output = false;
+  // Automatic matching may use an existing driver and broker, but must
+  // never wait for interactive driver installation or elevation.
+  bool allow_setup = true;
 };
 
 // Remember the physical display's pixel mode and scale for GUI/SYSTEM startup.
@@ -58,6 +64,7 @@ std::wstring DisplayAdapterInstanceId(const DISPLAYCONFIG_PATH_TARGET_INFO& targ
 
 // GDI device name of an attached VDD output, or empty while settling.
 std::wstring FindVddDisplayDeviceName(bool for_privacy = false);
+std::wstring FindExtendedVddDeviceName();
 std::wstring VddInstance(const DISPLAYCONFIG_PATH_TARGET_INFO& target);
 // A logical key survives DISPLAYn churn. Adapter LUID identifies one lifetime.
 std::string ManagedVddKey(const std::wstring& device, LUID* adapter = nullptr);
@@ -118,7 +125,7 @@ class VddDisplay {
  private:
   bool AcquireRemote(const VirtualDisplaySettings& settings, bool for_privacy, std::string* error,
                      const std::atomic<bool>& cancelled);
-  bool WaitForTarget(bool for_privacy, const std::atomic<bool>& cancelled);
+  bool WaitForTarget(bool for_privacy, const std::atomic<bool>& cancelled, std::string* error);
   HANDLE lease_ = INVALID_HANDLE_VALUE;
   HSWDEVICE device_ = nullptr;
   std::wstring instance_;
@@ -126,7 +133,8 @@ class VddDisplay {
 
 // With a client PID this serves one explicitly elevated portable request.
 // The Windows service instead serves local requests until its stop event.
-void RunVddBroker(HANDLE stop_event, bool for_privacy, DWORD client_pid = 0);
+enum class VddRole { headless, privacy, viewport, extended };
+void RunVddBroker(HANDLE stop_event, VddRole role, DWORD client_pid = 0);
 
 }  // namespace crossdesk
 

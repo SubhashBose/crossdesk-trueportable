@@ -35,9 +35,12 @@ export struct RecentConnection {
     host-name: string,
     group-names: string,
     online: bool,
+    presence-known: bool,
     lan: bool,
     endpoint: string,
     connected: bool,
+    files-only: bool,
+    view-only: bool,
     incoming: bool,
     source: string,
     last-connected: string,
@@ -133,9 +136,9 @@ component ModeSwitch inherits WorkbenchButton {
 }
 
 component RecentActionButton inherits WorkbenchButton {
-    width: 32px; height: 24px;
-    icon-size: 16px;
-    vertical-hit-padding: 2px;
+    width: 28px; height: 22px;
+    icon-size: 14px;
+    vertical-hit-padding: 3px;
     tooltip-above: true;
 }
 
@@ -203,7 +206,6 @@ export global UiStrings {
     in-out property <string> slint-backend-hint;
     in-out property <string> desktop-rate-control-hint: "Prefer low-load encoding for new desktop connections when supported. Existing connections keep their settings.";
     in-out property <string> desktop-rate-control: "Low-load encoding";
-    in-out property <string> use-remote-cursor: "Use remote cursor";
     in-out property <string> clipboard-sync: "Clipboard sync";
     in-out property <string> clipboard-sync-hint: "Allow two-way sync of copied text and files. Use the toolbar to turn it off for individual devices.";
     in-out property <string> pause-video-when-minimized: "Pause video when minimized";
@@ -240,6 +242,7 @@ export global UiStrings {
     in-out property <string> auto-install-updates: "Install updates when idle";
     in-out property <string> auto-install-updates-hint;
     in-out property <string> save-remote-previews: "Save remote screen previews";
+    in-out property <string> confirm-file-transfer-close: "Confirm before closing standalone file transfers";
     in-out property <string> unknown-platform: "Unknown platform";
     in-out property <string> privacy-local-unlock: "Allow privacy screen unlock while controlled";
     in-out property <string> auto-virtual-display: "Create a virtual display when no monitor is connected";
@@ -800,10 +803,18 @@ export component MainWindow inherits Window {
         } else { root.connect-requested(root.remote-id-input); }
     }
     private property <bool> lan-view-only;
+    out property <bool> lan-files-only;
     public function request-lan-connection(address: string, password: string, remember: bool, view-only: bool) {
+        root.prepare-lan-connection(address, password, remember, view-only, false);
+    }
+    public function request-lan-files(address: string) {
+        root.prepare-lan-connection(address, "", false, false, true);
+    }
+    function prepare-lan-connection(address: string, password: string, remember: bool, view-only: bool, files-only: bool) {
         if !root.ip-direct-enabled || root.connection-pending || root.lan-connecting || root.lan-open { return; }
         root.lan-access-password = password;
         root.lan-view-only = view-only;
+        root.lan-files-only = files-only;
         root.lan-remember-password = remember;
         let error = root.lan-prepare-connect(address, password == "");
         root.connection-input-error = error == "Invalid LAN endpoint"
@@ -1096,9 +1107,9 @@ export component MainWindow inherits Window {
     in-out property <bool> auto-download-updates: true;
     in-out property <bool> auto-install-updates: false;
     in-out property <bool> save-remote-previews: true;
+    in-out property <bool> confirm-file-transfer-close: true;
     in-out property <bool> desktop-realtime-rate-control: true;
     in-out property <bool> clipboard-sync-enabled: true;
-    in-out property <bool> use-remote-cursor: true;
     in-out property <bool> pause-video-when-minimized: true;
     // Show the preference on every platform; only adapted hosts can change it.
     in property <bool> mute-local-audio-available: false;
@@ -1166,6 +1177,7 @@ export component MainWindow inherits Window {
     callback connect-requested(string);
     callback recent-connect(string);
     callback recent-view-only(string);
+    callback recent-file-transfer(string);
     callback recent-disconnect(string);
     callback recent-edit-alias(string, string);
     callback recent-delete(string);
@@ -2290,15 +2302,18 @@ export component MainWindow inherits Window {
                                 }
                                 if !connection.incoming: DeviceCardBadge {
                                     x: connection-card.badge-inset; y: connection-card.badge-inset;
-                                    width: presence-label.preferred-width + 24px; height: connection-card.badge-height;
+                                    width: min(parent.width - 56px, presence-label.preferred-width + 24px);
+                                    height: connection-card.badge-height;
                                     Rectangle {
                                         x: 8px; y: (parent.height - self.height) / 2;
                                         width: 5px; height: 5px; border-radius: self.height / 2;
                                         background: connection-card.available ? WorkbenchStyle.success : WorkbenchStyle.muted;
                                     }
                                     presence-label := Text {
-                                        x: 17px; width: self.preferred-width; height: parent.height;
-                                        text: connection.lan ? "LAN" : connection-card.available ? UiStrings.online : UiStrings.offline;
+                                        x: 17px; width: parent.width - 22px; height: parent.height; overflow: elide;
+                                        text: connection.files-only ? GalleryStrings.texts[370] : connection.lan ? "LAN"
+                                            : connection-card.available ? UiStrings.online
+                                            : connection.presence-known ? UiStrings.offline : GalleryStrings.texts[100];
                                         color: connection-card.available ? WorkbenchStyle.success : WorkbenchStyle.muted-text;
                                         font-size: 10px; font-weight: 500; vertical-alignment: center;
                                     }
@@ -2453,12 +2468,24 @@ export component MainWindow inherits Window {
                                 x: parent.width - self.width - self.edge-inset;
                                 y: parent.height - self.height - self.edge-inset;
                                 width: connect-action.x + connect-action.width; height: view-action.height;
-                                view-action := RecentActionButton {
+                                file-action := RecentActionButton {
                                     x: 0px; y: 0px;
-                                    soft: true;
-                                    normal-background: UiTheme.pick(#eff3f8, ControlStyle.surface);
-                                    hover-background: UiTheme.pick(#e2e9f2, ControlStyle.hover);
-                                    pressed-background: UiTheme.pick(#d2ddea, ControlStyle.pressed);
+                                    quiet: true;
+                                    icon: FontAwesomeIcons.folder-open;
+                                    icon-size: 13px;
+                                    enabled: !connection.view-only && (connection.connected || !root.connect-view-only);
+                                    tooltip: self.enabled ? GalleryStrings.file-tooltip : GalleryStrings.texts[373];
+                                    tooltip-width: connection-card.width - 18px;
+                                    tooltip-right-offset: actions.width - self.width;
+                                    clicked => {
+                                        root.copy-feedback = CopyFeedback.idle;
+                                        root.recent-tooltip-visible = false;
+                                        root.recent-file-transfer(connection.remote-id);
+                                    }
+                                }
+                                view-action := RecentActionButton {
+                                    x: file-action.width + 2px; y: 0px;
+                                    quiet: true;
                                     icon-image: @image-url("icons/monitor-play.svg");
                                     tooltip: UiStrings.view-only;
                                     clicked => {
@@ -2468,7 +2495,8 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 connect-action := RecentActionButton {
-                                    x: view-action.width + 4px; y: 0px;
+                                    x: view-action.x + view-action.width + 4px; y: 0px;
+                                    width: 30px;
                                     primary: !connection.connected;
                                     destructive: connection.connected;
                                     icon-image: connection.connected ? @image-url("icons/close-white.svg") : @image-url("icons/arrow-right-white.svg");
@@ -2712,7 +2740,8 @@ export component MainWindow inherits Window {
         private property <string> endpoint: root.gallery-mode ? gallery.hovered-device.endpoint : self.recent.endpoint;
         private property <string> group-names: root.gallery-mode ? gallery.hovered-device.group-names : self.recent.group-names;
         private property <bool> online: root.gallery-mode ? gallery.hovered-device.online : !self.incoming && (self.recent.online || self.recent.lan || self.recent.connected);
-        private property <bool> presence-known: !root.gallery-mode || gallery.hovered-device.presence-known;
+        private property <bool> presence-known: (root.gallery-mode && gallery.hovered-device.presence-known)
+            || (!root.gallery-mode && self.recent.presence-known);
         private property <bool> has-host-name: self.host-name != "" && self.host-name != self.device-name;
         private property <color> status-color: self.online ? WorkbenchStyle.success : WorkbenchStyle.muted;
         private property <length> label-width: max(tooltip-id.label-text-width, tooltip-detail-label.preferred-width);
@@ -3890,7 +3919,7 @@ export component MainWindow inherits Window {
                         }
                         SettingsGroup {
                             title: GalleryStrings.texts[115];
-                            rows: 4 + (root.auto-virtual-display-available ? 1 : 0);
+                            rows: 3 + (root.auto-virtual-display-available ? 1 : 0);
                             SettingsRow {
                                 label: UiStrings.codec; enabled: !root.settings-session-active;
                                 label-reserve: codec-select.width + 28px;
@@ -3910,15 +3939,11 @@ export component MainWindow inherits Window {
                             }
                             SettingsHintToggleRow {
                                 label: UiStrings.pause-video-when-minimized;
+                                divider: root.auto-virtual-display-available;
                                 checked <=> root.pause-video-when-minimized;
                                 hover-changed(show, px, py) => {
                                     root.update-toggle-hint(UiStrings.pause-video-when-minimized-hint, show, px, py);
                                 }
-                            }
-                            SettingsToggleRow {
-                                label: UiStrings.use-remote-cursor;
-                                checked <=> root.use-remote-cursor;
-                                divider: root.auto-virtual-display-available;
                             }
                             if root.auto-virtual-display-available: SettingsToggleRow {
                                 label: UiStrings.auto-virtual-display; divider: false;
@@ -4148,8 +4173,9 @@ export component MainWindow inherits Window {
                             }
                         }
                         SettingsGroup {
-                            title: GalleryStrings.texts[122]; rows: 2;
+                            title: GalleryStrings.texts[122]; rows: 3;
                             SettingsToggleRow { label: UiStrings.save-remote-previews; checked <=> root.save-remote-previews; }
+                            SettingsToggleRow { label: UiStrings.confirm-file-transfer-close; checked <=> root.confirm-file-transfer-close; }
                             SettingsRow {
                                 label: UiStrings.file-save-path; enabled: !root.settings-session-active; divider: false;
                                 SettingsButton { x: parent.width - 116px; y: 4px; width: 104px; height: 28px; text: root.file-save-path == "" ? UiStrings.default-desktop : root.file-save-path; enabled: !root.settings-session-active; clicked => { root.browse-save-path(); } }
@@ -4224,6 +4250,7 @@ export component MainWindow inherits Window {
                 height: max(0px, parent.height - self.y - 66px - settings-dialog.error-space);
                 gutter: settings-dialog.scrollbar-gutter;
                 session-title: UiStrings.remote-desktop;
+                privacy-available: root.privacy-setting-available;
                 bindings: root.shortcut-bindings;
                 recording: root.recording-shortcut;
                 edit(i) => {

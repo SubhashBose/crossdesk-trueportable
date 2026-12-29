@@ -42,7 +42,7 @@
 "全部已读" = "Marcar tudo como lido";
 "公告加载失败，请重试。" = "Falha ao carregar o anúncio. Tente novamente.";
 "公告详情" = "Detalhes do anúncio";
-"共 %1$@ 条 · %2$@ 条未读" = "Total de itens %1$@· Itens não lidos %2$@";
+"共 %1$@ 条 · %2$@ 条未读" = "Total de itens %1$@ · Itens não lidos %2$@";
 "关于" = "Sobre";
 "关于 CrossDesk" = "Sobre o CrossDesk";
 "关于，有新版本" = "Sobre, há uma nova versão";
@@ -60,7 +60,7 @@
 "刷新公告" = "Anúncio de atualização";
 "剪贴板" = "Área de transferência";
 "双向自动同步文本剪贴板" = "Sincronizar texto automaticamente nos dois sentidos";
-"仅本次会话。返回前台时会发送新复制的文本。远端复制的文本会覆盖本机剪贴板。" = "Somente nesta sessão. Ao voltar ao app, o texto recém-copiado é enviado ao computador remoto. O texto copiado lá substitui o conteúdo da área de transferência local.";
+"默认开启。返回前台时会发送新复制的文本。远端复制的文本会覆盖本机剪贴板。" = "Ativado por padrão. Ao voltar ao app, o texto recém-copiado é enviado ao computador remoto. O texto copiado lá substitui o conteúdo da área de transferência local.";
 "无法访问剪贴板，请重试。" = "Não foi possível acessar a área de transferência. Tente novamente.";
 "剪贴板中没有文本" = "Nenhum texto na área de transferência";
 "剪贴板文本超过 128 KiB" = "O texto da área de transferência excede 128 KiB";
@@ -241,11 +241,11 @@
 "拖动虚拟鼠标" = "Mover o mouse virtual";
 "被控端不支持直接输入中文，请更新 macOS 被控端；也可先复制文字，通过远控菜单的剪贴板发送后粘贴" = "O terminal controlado não suporta entrada direta de chinês. Atualize o terminal controlado pelo macOS; você também pode copiar o texto primeiro, enviá-lo pela área de transferência do menu do controle remoto e depois colá-lo";
 "被控端已通过组合键解除隐私屏。点击“锁定”将重新开启隐私屏，并禁止本机使用组合键解锁。" = "A tela de privacidade remota foi desbloqueada usando o atalho local. Bloqueie-o novamente para restaurar a privacidade e desativar o desbloqueio de atalhos locais.";
-"被控端平台：%1$@" = "Plataforma de terminal controlada:%1$@";
+"被控端平台：%1$@" = "Plataforma de terminal controlada: %1$@";
 "被控端版本过低，请升级到最新版本。" = "A versão controlada é muito baixa, atualize para a versão mais recente.";
 "被控端编码器" = "Codificador remoto";
 "视频" = "Vídeo";
-"视频 %1$@×%2$@ · %3$@ 帧" = "Vídeo %1$@×%2$@· Quadros %3$@";
+"视频 %1$@×%2$@ · %3$@ 帧" = "Vídeo %1$@×%2$@ · Quadros %3$@";
 "触摸位置直接对应远端屏幕位置，适合快速定位。" = "A posição de toque corresponde diretamente à posição da tela remota, que é adequada para posicionamento rápido.";
 "许可" = "Licença";
 "许可与版权声明" = "Licenças e avisos de direitos autorais";
@@ -314,8 +314,11 @@
 "App Store 暂无可用更新" = "Nenhuma atualização disponível na App Store no momento";
 "暂时无法在当前地区的 App Store 查询到此应用" = "Este app não foi encontrado na App Store da região atual";
 "新版本需要 iOS %1$@ 或更高版本" = "A nova versão requer iOS %1$@ ou posterior";
+"跟随本机屏幕" = "Ajustar a esta tela";
 "被控端分辨率" = "Resolução da tela remota";
 "设备不支持" = "Não suportado";
+"屏幕尺寸自适应调整中" = "Ajustando o tamanho da tela";
+"被控端无法启用虚拟显示驱动（VDD），分辨率可能受限。" = "O dispositivo remoto não conseguiu ativar o driver de vídeo virtual (VDD). As opções de resolução podem ser limitadas.";
 "等待电脑端确认…" = "Aguardando confirmação do computador...";
 "将配对信息添加到被控端的可信设备列表，并核对指纹。" = "Adicione estas informações de pareamento à lista de confiança do dispositivo controlado e confira a impressão digital.";
 "本机配对信息" = "Informações deste dispositivo";

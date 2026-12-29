@@ -10,11 +10,10 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <limits>
 #include <map>
 #include <utility>
 
-#include <display_resolution.h>
+#include <display_resolution_match.h>
 
 namespace crossdesk {
 
@@ -39,8 +38,9 @@ struct DisplayResolutionState {
     int viewport_scale = 0;
   };
 
-  struct Display {
+  struct Display : DisplayMatchContext {
     uint64_t last_seen = 0;
+    std::string preference_key;
     std::optional<bool> follow_enabled;
     bool save_failed = false;
     bool scale_save_failed = false;
@@ -50,16 +50,21 @@ struct DisplayResolutionState {
     bool pending = false;
     bool failed = false;
     bool automatic = false;
+    bool fixed_on_virtual_display = false;
+    bool independent_resize = false;
     uint64_t request_tick = 0;
     std::optional<FollowTarget> follow;
-    // Keep automatic matching from undoing a manual zoom by increasing the
-    // pixel resolution in proportion to the new DPI.
-    std::optional<float> follow_scale;
-    DisplayResolution physical_mode;
-    DisplayResolution declined_virtual_mode;
-    int declined_viewport_scale = 0;
-
     bool ShowFailure() const { return failed && !(follow && follow->retry_at); }
+
+    void UpdatePreferenceKey(const DisplayResolutionInfo &info) {
+      // A second online screen can make a previously unique UUID ambiguous,
+      // even across an empty topology announcement.
+      if (preference_key == info.preference_key) return;
+      preference_key = info.preference_key;
+      follow_enabled.reset();
+      follow.reset();
+      scale_checked = false;
+    }
 
     void SetPreference(bool enabled, bool saved) {
       // The user's choice is effective in this session even if the disk is full.
@@ -72,10 +77,13 @@ struct DisplayResolutionState {
       declined_virtual_mode = {};
     }
 
-    void RetryableFailure(uint64_t now) {
+    void RetryableFailure(uint64_t now, bool isolated = false) {
       if (!pending) return;
       pending = false;
-      if (requested.virtual_follow && !requested.scale_percent) {
+      // A live primary can be temporarily unavailable while the host
+      // changes topology. Retry only on an already acquired Windows VDD.
+      if (requested.virtual_follow && !requested.scale_percent &&
+          !(isolated && follow && follow->retries == 0)) {
         // A driver failure or declined elevation should not repeatedly
         // interrupt the session. Try the best physical mode instead.
         declined_virtual_mode = requested.resolution;
@@ -91,7 +99,9 @@ struct DisplayResolutionState {
     }
 
     bool Expire(uint64_t now) {
-      if (!pending || now - request_tick < (automatic && requested.virtual_follow ? 30000 : 10000))
+      const bool may_rebuild = (automatic && (requested.virtual_follow || independent_resize)) ||
+                               fixed_on_virtual_display;
+      if (!pending || now - request_tick < (may_rebuild ? 30000 : 10000))
         return false;
       RetryableFailure(now);
       return true;
@@ -100,14 +110,22 @@ struct DisplayResolutionState {
     void Update(const DisplayResolutionInfo &actual, const DisplayResolutionInfo *previous,
                 bool moved, uint64_t now) {
       Expire(now);
+      UpdatePreferenceKey(actual);
       // Check once on attachment, not on every host poll. A local scale
       // change during a session must not trigger a tug of war.
       if (!previous || moved || previous->virtual_follow != actual.virtual_follow ||
           (!pending && previous->scale_percentages != actual.scale_percentages))
         scale_checked = false;
       if (!previous || moved || previous->virtual_follow != actual.virtual_follow ||
-          (!pending && previous->desktop_scale != actual.desktop_scale))
+          (!pending && previous->current == actual.current && previous->desktop_scale != actual.desktop_scale))
         follow_scale.reset();
+      // Privacy can move the same logical screen onto a fresh output. A
+      // declined size or a settled physical match must not suppress a retry.
+      if (actual.supports_virtual_follow && actual.virtual_follow &&
+          (!previous || !previous->virtual_follow) && !pending) {
+        declined_virtual_mode = {};
+        follow.reset();
+      }
       if (!actual.virtual_follow) physical_mode = actual.current;
       if (previous && previous->virtual_follow && !actual.virtual_follow && !pending &&
           follow && follow->virtual_follow) {
@@ -117,9 +135,9 @@ struct DisplayResolutionState {
         declined_viewport_scale = follow->viewport_scale;
         follow.reset();
       }
-      if (moved || (!previous && automatic && pending)) {
-        // Retire in-flight automatic requests across a topology gap even
-        // when the same native screen returns in its original slot.
+      if (moved || (!previous && automatic && pending && !actual.independent_resize)) {
+        // An independent rebuild deliberately removes its native connector.
+        // Keep the request only when its original slot and key still match.
         RetryableFailure(now);
         requested = {};
       }
@@ -135,7 +153,7 @@ struct DisplayResolutionState {
       }
       // Windows VDD uses pixel sizes (scale zero), but still requires a
       // captured-frame acknowledgement. Geometry can arrive before the reply.
-      if (pending && (requested.virtual_follow || requested.viewport_scale)) return;
+      if (pending && (requested.virtual_follow || requested.viewport_scale || actual.independent_resize)) return;
       if (!automatic || !follow || (!pending && !failed)) return;
       if ((actual.current == follow->mode && actual.virtual_follow == follow->virtual_follow) ||
           (!follow->virtual_follow && !(actual.current == follow->original))) {
@@ -159,9 +177,9 @@ struct DisplayResolutionState {
 
   Display &StateFor(const DisplayResolutionInfo &info) { return displays.at(info.display_key); }
 
-  std::vector<DisplayResolutionPreference> UpdateDisplays(
+  std::vector<const DisplayResolutionInfo *> UpdateDisplays(
       std::vector<DisplayResolutionInfo> actual, uint64_t now) {
-    std::vector<DisplayResolutionPreference> confirmed;
+    std::vector<const DisplayResolutionInfo *> confirmed;
     auto previous = std::exchange(slots, {});
     for (auto &info : actual)
       if (!info.modes.empty() || info.scale_percentages.size() > 1)
@@ -186,7 +204,7 @@ struct DisplayResolutionState {
       if (matches && display.pending && !display.automatic && !request.scale_percent &&
           !snapshot.virtual_follow && request.accepted && snapshot.current == request.resolution) {
         display.pending = false;
-        confirmed.push_back(snapshot.CurrentPreference());
+        confirmed.push_back(&snapshot);
       }
     }
     // Retain a previous topology through transient empty announcements, but
@@ -235,10 +253,12 @@ struct DisplayResolutionState {
           : info.supports_virtual_follow;
       if (!automatic || !can_create || !ValidVirtualFollowResolution(mode))
         return false;
-    } else if (std::find(info.modes.begin(), info.modes.end(), mode) == info.modes.end()) {
+    } else if (!(automatic && info.independent_resize && ValidVirtualFollowResolution(mode)) &&
+               std::find(info.modes.begin(), info.modes.end(), mode) == info.modes.end()) {
       return false;
     }
     auto &request = StartRequest(info, now, automatic);
+    display.fixed_on_virtual_display = !automatic && info.virtual_follow && info.supports_virtual_follow;
     request.resolution = mode;
     request.virtual_follow = virtual_follow;
     request.viewport_scale = viewport_scale;
@@ -262,38 +282,6 @@ struct DisplayResolutionState {
     return true;
   }
 
-  static DisplayResolution MatchControllerMode(const DisplayResolutionInfo &display,
-                                               DisplayResolution target,
-                                               float controller_scale = 1.0f,
-                                               std::optional<float> follow_scale = {}) {
-    if (!ValidDisplayResolution(target)) return {};
-    // Compare logical desktop sizes without rounding fractional DPI ratios.
-    const double ratio = double(follow_scale.value_or(display.desktop_scale)) / controller_scale;
-    const double width = target.width * ratio;
-    const double height = target.height * ratio;
-    DisplayResolution best{};
-    double best_cost = std::numeric_limits<double>::infinity();
-    std::optional<double> current_cost;
-    for (const auto &mode : display.modes) {
-      if (!ValidDisplayResolution(mode)) continue;
-
-      const double x = mode.width / width;
-      const double y = mode.height / height;
-      // After aspect-fit scaling, the longer relative axis fills the screen.
-      // The other fills min(x, y) / max(x, y) of its available length.
-      const double unused_area = 1.0 - std::min(x, y) / std::max(x, y);
-      const double cost = unused_area + (x - 1) * (x - 1) + (y - 1) * (y - 1);
-      if (mode == display.current) current_cost = cost;
-      if (cost < best_cost) {
-        best = mode;
-        best_cost = cost;
-      }
-    }
-    // Keep the active mode if its cost is within 1% of the best supported mode.
-    if (current_cost && *current_cost <= best_cost * 1.01) return display.current;
-    return best;
-  }
-
   bool BeginFollowing(const DisplayResolutionInfo &info, DisplayResolution target, uint64_t now,
                       float controller_scale = 1.0f, bool match_viewport = false, int viewport_scale = 0,
                       bool privacy_active = false) {
@@ -301,74 +289,16 @@ struct DisplayResolutionState {
     auto &display = StateFor(info);
     if (!desktop_available || display.pending || !display.follow_enabled.value_or(false))
       return false;
-    if (viewport_scale && info.viewport_limit && ValidVirtualFollowResolution(target)) {
-      // Xvfb cannot grow past its startup framebuffer. Fit both axes by
-      // the same factor, so a large or portrait window keeps its aspect.
-      const auto limit = *info.viewport_limit;
-      const double fit = std::min({1.0, double(limit.width) / target.width,
-                                   double(limit.height) / target.height});
-      target = {int(target.width * fit + 0.5) & ~1, int(target.height * fit + 0.5) & ~1};
-      viewport_scale = 1;
-    }
-    auto closest = MatchControllerMode(info, target, controller_scale, display.follow_scale);
-    if (!ValidDisplayResolution(closest)) return false;
-    bool use_virtual = false;
-    if (viewport_scale) {
-      if (info.viewport_follow == ViewportFollow::none) return false;
-      const bool headless = info.viewport_follow == ViewportFollow::headless;
-      const bool can_isolate = info.viewport_follow == ViewportFollow::isolate;
-      // Reuse a headless screen's native 1x modes. A different backing
-      // density or a nonstandard aspect needs a temporary output.
-      const bool native = std::find(info.modes.begin(), info.modes.end(), target) != info.modes.end();
-      const bool needs_backing = !info.viewport_limit && (info.virtual_follow || viewport_scale == 2);
-      // EVDI can set the exact logical size even when a physical mode
-      // has the same aspect ratio. Keep the output alive across resizes.
-      const bool needs_output =
-          (info.viewport_follow == ViewportFollow::isolate_exact &&
-           (!native || info.virtual_follow || (privacy_active && !(target == info.current)))) ||
-          (headless && (!native || needs_backing)) ||
-          (can_isolate && (info.virtual_follow || (!native && !SameDisplayAspect(closest, target) &&
-                                                  !SameDisplayAspect(display.physical_mode, target))));
-      if (native && !needs_output) closest = target;
-      if (needs_output && (info.viewport_limit ? FitsVirtualFramebuffer(target, *info.viewport_limit)
-                                               : ValidVirtualFollowResolution(target))) {
-        if (display.declined_virtual_mode == target &&
-            display.declined_viewport_scale == viewport_scale) {
-          if (info.virtual_follow && !info.viewport_limit) return false;  // Keep an isolated privacy desktop.
-        } else {
-          display.declined_virtual_mode = {};
-          closest = target;
-          use_virtual = true;
-        }
-      }
-    } else if (info.supports_virtual_follow) {
-      // Compare with the physical desktop even while the virtual output
-      // fills the stream. Comparing with the latter would undo the switch.
-      const bool mismatch = !SameDisplayAspect(display.physical_mode, target);
-      const auto native = [&](DisplayResolution mode) {
-        return std::find(info.modes.begin(), info.modes.end(), mode) != info.modes.end();
-      };
-      if (match_viewport && info.virtual_follow && ValidVirtualFollowResolution(target)) {
-        // Keep the existing VDD for a resize, including sizes that are
-        // native to the inactive physical monitor. Do not unplug a shared
-        // privacy display by following a rejected resize with a fixed mode.
-        if (display.declined_virtual_mode == target) return false;
-        display.declined_virtual_mode = {};
-        closest = target;
-        use_virtual = true;
-      } else if (native(target)) {
-        // Preserve DPI matching when it already fills the screen. This
-        // decision must be stable after the physical mode has changed.
-        if (!SameDisplayAspect(closest, target)) closest = target;
-      } else if (mismatch && ValidVirtualFollowResolution(target) &&
-                 !(display.declined_virtual_mode == target)) {
-        closest = target;
-        use_virtual = true;
-      } else if (!mismatch && !SameDisplayAspect(closest, target) && native(display.physical_mode)) {
-        // Keep a matching physical mode if one already fits the controller.
-        closest = display.physical_mode;
-      }
-    }
+    // Match against a stable desktop density. Windows may change DPI as a
+    // consequence of our own resize, which must not trigger another resize.
+    if (!display.follow_scale && ValidDisplayResolution(target))
+      display.follow_scale = info.desktop_scale;
+    const auto match = MatchControllerDisplay(info, target, display, controller_scale,
+                                              match_viewport, viewport_scale, privacy_active);
+    if (!match) return false;
+    const auto closest = match->mode;
+    const bool use_virtual = match->virtual_follow;
+    viewport_scale = match->viewport_scale;
     auto &follow = display.follow;
     if (follow && follow->mode == closest && follow->virtual_follow == use_virtual &&
         follow->viewport_scale == viewport_scale) {
@@ -400,22 +330,29 @@ struct DisplayResolutionState {
     return &display;
   }
 
-  std::optional<DisplayResolutionPreference> Complete(
+  const DisplayResolutionInfo *Complete(
       const DisplayResolutionChange &response, const std::vector<DisplayResolutionInfo> &actual,
       uint64_t now) {
     auto *display = RequestedDisplay(response);
-    if (!display) return std::nullopt;
+    if (!display) return nullptr;
     const auto *found = FindResolutionDisplay(actual, response);
-    const bool needs_capture = response.virtual_follow || response.viewport_scale;
-    const bool matched = found && found->virtual_follow == response.virtual_follow &&
+    // Windows can apply a fixed mode to the existing VDD while privacy keeps
+    // the physical panel off. Only a verified reply can confirm that choice.
+    const bool kept_virtual = display->fixed_on_virtual_display && found && found->virtual_follow &&
+                              found->supports_virtual_follow && SupportsDisplayResolution(*found, response);
+    const bool needs_capture = response.virtual_follow || response.viewport_scale || kept_virtual ||
+                               (found && found->independent_resize);
+    const bool matched = found && (found->virtual_follow == response.virtual_follow || kept_virtual) &&
         (response.scale_percent ? found->SupportsScale(response.scale_percent) &&
                                   found->ScalePercent() == response.scale_percent
                                 : (!needs_capture || response.accepted) && found->current == response.resolution);
     if (found && (display->pending || matched)) {
+      display->UpdatePreferenceKey(*found);
       if (!found->virtual_follow) display->physical_mode = found->current;
       // Only the requested native display belongs to this transaction.
       for (auto &[_, info] : slots) {
         if (info.display_key != response.display_key) continue;
+        info.preference_key = found->preference_key;
         if (info.virtual_follow != found->virtual_follow) display->scale_checked = false;
         info.current = found->current;
         info.pixel_size = found->pixel_size;
@@ -423,6 +360,7 @@ struct DisplayResolutionState {
         info.scale_percent = found->scale_percent;
         info.scale_percentages = found->scale_percentages;
         info.supports_virtual_follow = found->supports_virtual_follow;
+        info.independent_resize = found->independent_resize;
         info.virtual_follow = found->virtual_follow;
         info.viewport_follow = found->viewport_follow;
         info.viewport_limit = found->viewport_limit;
@@ -432,26 +370,21 @@ struct DisplayResolutionState {
     if (response.scale_percent) {
       display->pending = false;
       display->failed = !response.accepted || !matched;
-      return std::nullopt;  // Never save a scale change as a fixed resolution.
+      return nullptr;  // Never save a scale change as a fixed resolution.
     }
     if (display->automatic && !matched &&
-        (response.virtual_follow || response.accepted || !found || found->modes.empty())) {
-      display->RetryableFailure(now);
-      return std::nullopt;
+        (response.virtual_follow || response.accepted || !found || found->independent_resize || found->modes.empty())) {
+      display->RetryableFailure(now, found && found->supports_virtual_follow && found->virtual_follow);
+      return nullptr;
     }
     display->requested.accepted = response.accepted;
-    if (!display->automatic && response.accepted && !matched) return std::nullopt;
+    if (!display->automatic && response.accepted && !matched) return nullptr;
     display->pending = false;
     if (display->follow) display->follow->retry_at.reset();
     display->failed = !matched || (!display->automatic && !response.accepted);
     // A viewport resize can recreate the virtual output under the same key.
-    if (matched && response.virtual_follow) display->scale_checked = false;
-    if (display->failed || display->automatic) return std::nullopt;
-    return found->CurrentPreference();
-  }
-
-  void ConfirmFixed(const DisplayResolutionPreference &preference, bool saved) {
-    displays.at(preference.display_key).SetPreference(false, saved);
+    if (matched && found->virtual_follow) display->scale_checked = false;
+    return display->failed || display->automatic ? nullptr : found;
   }
 
   bool desktop_available = true;
@@ -463,6 +396,8 @@ private:
     display.requested = {info.display_id, info.display_key, {}, next_request_id};
     if (display.follow) display.follow->retry_at.reset();
     display.automatic = automatic;
+    display.fixed_on_virtual_display = false;
+    display.independent_resize = info.independent_resize;
     display.restoring_scale = false;
     display.pending = true;
     display.failed = false;

@@ -75,10 +75,9 @@ int Session::SendSignal(const char* data, size_t size, void* context) {
   auto* s = static_cast<Session*>(context);
   if (!s || s->closing || !data || !size || size > 256 * 1024) return -1;
   std::lock_guard lock(s->signal_mutex);
-  if (s->closing || s->signal_count >= 256 ||
+  if (s->closing || s->signals.size() >= 256 ||
       s->signal_bytes + size > 1024 * 1024)
     return -1;
-  ++s->signal_count;
   s->signal_bytes += size;
   s->signals.emplace_back(data, size);
   return 0;
@@ -400,7 +399,7 @@ std::string SessionManager::TakeNewPassword() {
 }
 SessionManager::SessionPtr SessionManager::Connect(
     const std::string& address, unsigned port, std::string password,
-    const std::string& expected_key, bool saved_password) {
+    const std::string& expected_key, bool saved_password, bool files_only) {
   if (stopping_ || sessions_.size() >= 24 || (controller_peer_ && !sessions_.empty()))
     throw std::runtime_error("LAN connection limit reached");
   auto code = TemporaryPassword::Normalize(password);
@@ -423,6 +422,7 @@ SessionManager::SessionPtr SessionManager::Connect(
   auto s = std::make_shared<Session>();
   s->target = Target{target.host, {}, target.port};
   s->channel = transport_.Connect(target, expected_key);
+  s->files_only = files_only;
   s->password = std::move(password);
   s->epoch = epoch_;
   s->key = "lan/" + RandomHex(16);
@@ -626,6 +626,10 @@ void SessionManager::Message(const SessionPtr& s, const std::string& text) {
           Id(j.at("request_id")) && j.at("password").is_string() &&
           !j.contains("share") && !j.contains("proof"));
     if (!command) Capable(j, s->channel->remote_address.find(':') != std::string::npos);
+    if (!command && j.contains("session_purpose")) {
+      Check(j["session_purpose"] == "files-v1");
+      s->files_only = true;
+    }
     s->auth_request = j.at("request_id");
     auto& submitted = j["password"].get_ref<std::string&>();
     const bool temporary = j.value("credential_type", std::string("password")) == "temporary";
@@ -680,6 +684,11 @@ void SessionManager::Message(const SessionPtr& s, const std::string& text) {
     Check(Id(j.at("session_id")) && Id(j.at("host_peer_id")) &&
           Id(j.at("controller_peer_id")) &&
           j.at("controller_peer_id") != j.at("host_peer_id"));
+    if (s->files_only && j.value("session_purpose", Json{}) != "files-v1") {
+      Close(s, "FileSessionUnsupported");
+      return;
+    }
+    Check(s->files_only || !j.contains("session_purpose"));
     s->target.device_id = j.at("host_peer_id");
     s->session_id = j.at("session_id");
     s->local_id = j.at("controller_peer_id");
@@ -706,6 +715,9 @@ void SessionManager::Message(const SessionPtr& s, const std::string& text) {
   } else if (type == "answer") {
     Check(!s->incoming && s->phase == Session::AwaitAnswer);
     s->phase = Session::Negotiating;
+  } else if (type == "video_update") {
+    Check(!s->files_only &&
+          (s->phase == Session::Negotiating || s->phase == Session::Connected));
   } else
     Check(type == "candidate" &&
           (s->phase == Session::AwaitAnswer ||
@@ -880,12 +892,14 @@ void SessionManager::Tick() {
     if (s->incoming) {
       s->phase = Session::AwaitOffer;
       s->deadline = Clock::now() + std::chrono::seconds(5);
-      Send(s, {{"type", "auth_result"},
+      Json response = {{"type", "auth_result"},
                {"request_id", s->auth_request},
                {"success", true},
                {"session_id", s->session_id},
                {"host_peer_id", s->local_id},
-               {"controller_peer_id", s->remote_id}});
+               {"controller_peer_id", s->remote_id}};
+      if (s->files_only) response["session_purpose"] = "files-v1";
+      Send(s, std::move(response));
     } else {
       s->phase = Session::AwaitAnswer;
       s->deadline = Clock::now() + std::chrono::seconds(15);
@@ -962,6 +976,7 @@ void SessionManager::Tick() {
                      {"request_id", s->auth_request},
                      {"password", std::exchange(s->password, {})},
                      {"capabilities", Capabilities()}};
+        if (s->files_only) auth["session_purpose"] = "files-v1";
         if (auth["password"].get_ref<const std::string&>().size() == 8)
           auth["credential_type"] = "temporary";
         Send(s, auth);
@@ -1000,6 +1015,7 @@ void SessionManager::Tick() {
     {
       std::lock_guard lock(s->signal_mutex);
       signals.swap(s->signals);
+      s->signal_bytes = 0;
     }
     for (const auto& raw : signals) try {
         auto j = Json::parse(raw);
@@ -1008,9 +1024,14 @@ void SessionManager::Tick() {
               j.at("remote_user_id") == s->remote_id);
         const auto type = j.at("type").get<std::string>();
         Json out;
-        if (type == "offer" || type == "answer")
+        if (type == "offer" || type == "answer") {
           out = {{"type", type}, {"sdp", j.at("sdp")}};
-        else {
+          if (j.contains("video_update")) out["video_update"] = j.at("video_update");
+        } else if (type == "video_update") {
+          Check(!s->files_only &&
+                (s->phase == Session::Negotiating || s->phase == Session::Connected));
+          out = {{"type", type}, {"ufrag", j.at("ufrag")}, {"update", j.at("update")}};
+        } else {
           Check(type == "new_candidate");
           out = {{"type", "candidate"}, {"ufrag", j.at("ufrag")}};
           if (j.at("sdp") == "a=end-of-candidates\r\n")
@@ -1030,6 +1051,7 @@ void SessionManager::Tick() {
         continue;
       }
       s->phase = Session::Connected;
+      s->channel->MediaConnected();
       s->authorized = true;
       if (!s->DataAllowed()) {
         Fail(s, FailureReason(*s, "SecureTransportFailed"));

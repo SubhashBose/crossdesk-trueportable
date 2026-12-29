@@ -14,11 +14,25 @@ namespace crossdesk {
 namespace {
 using Json = nlohmann::json;
 constexpr std::uintmax_t kMaxStoreBytes = 8 * 1024 * 1024;
+constexpr size_t kMaxDisplayKeyBytes = 1024;
 
-// Follow is the default. Only explicit fixed modes chosen since this change
-// override it. Older clients may rewrite both "devices" and .follow.json.
+// Keep explicit follow choices alongside fixed modes, separate from the
+// legacy settings and .follow.json files that older clients may rewrite.
 std::filesystem::path FixedResolutionPath(std::filesystem::path path) {
   return path.replace_extension(".fixed.json");
+}
+
+std::vector<std::string> ReadFollowKeys(const Json &values) {
+  std::vector<std::string> keys;
+  if (!values.is_array() || values.size() > kMaxResolutionDisplays) return keys;
+  for (const auto &value : values) {
+    if (!value.is_string()) continue;
+    const auto &key = value.get_ref<const std::string &>();
+    if (key.empty() || key.size() > kMaxDisplayKeyBytes || key.find('\0') != std::string::npos ||
+        std::find(keys.begin(), keys.end(), key) != keys.end()) continue;
+    keys.push_back(key);
+  }
+  return keys;
 }
 
 // A temporary viewport borrows the physical monitor's wire identity. Never
@@ -32,8 +46,14 @@ std::string ScaleKey(std::string key, bool virtual_follow) {
   return (virtual_follow ? "viewport/" : "display/") + key;
 }
 
+bool MatchesScale(std::string_view saved, std::string_view current) {
+  const auto prefix = current.substr(0, current.find('/') + 1);
+  return saved.starts_with(prefix) &&
+         MatchesDisplayPreference(saved.substr(prefix.size()), current.substr(prefix.size()));
+}
+
 constexpr size_t kMaxScales = 2 * kMaxResolutionDisplays;
-constexpr size_t kMaxScaleKeyBytes = 1024 + std::string_view("viewport/").size();
+constexpr size_t kMaxScaleKeyBytes = kMaxDisplayKeyBytes + std::string_view("viewport/").size();
 
 std::map<std::string, int> ReadScales(const Json &values) {
   std::map<std::string, int> scales;
@@ -67,8 +87,7 @@ void WriteStore(const std::filesystem::path &path, const Json &json) {
   private_file::Write(path, text);
 }
 
-bool ReplaceDevice(Json &store, const std::string &device, Json values) {
-  auto &devices = store.at("devices");
+bool ReplaceDevice(Json &devices, const std::string &device, Json values) {
   if (values.empty()) return devices.erase(device) != 0;
   if (devices.contains(device) && devices.at(device) == values) return false;
   devices[device] = std::move(values);
@@ -93,6 +112,7 @@ bool RemoteDisplaySettingsStore::Load(const std::filesystem::path &path) {
   std::lock_guard lock(mutex_);
   path_ = path;
   fixed_resolutions_.clear();
+  followed_displays_.clear();
   scales_.clear();
   video_.clear();
   toolbars_.clear();
@@ -103,6 +123,13 @@ bool RemoteDisplaySettingsStore::Load(const std::filesystem::path &path) {
       std::vector<DisplayResolutionPreference> modes;
       if (!device.empty() && ReadDisplayResolutionPreferences(values, modes) && !modes.empty())
         fixed_resolutions_.emplace(device, std::move(modes));
+    }
+    const auto follow = fixed.find("follow_controller");
+    if (follow != fixed.end() && follow->is_object()) {
+      for (const auto &[device, values] : follow->items()) {
+        auto keys = ReadFollowKeys(values);
+        if (!device.empty() && !keys.empty()) followed_displays_.emplace(device, std::move(keys));
+      }
     }
     const auto scales = fixed.find("scales");
     if (scales != fixed.end() && scales->is_object()) {
@@ -143,6 +170,11 @@ bool RemoteDisplaySettingsStore::Load(const std::filesystem::path &path) {
         read("microphone", saved.microphone);
         read("fullscreen", saved.fullscreen);
         read("lock_remote", saved.lock_remote);
+        const auto mode = value.find("cursor_mode");
+        if (mode != value.end() && mode->is_number_integer() &&
+            *mode >= static_cast<int>(StreamCursorMode::Local) &&
+            *mode <= static_cast<int>(StreamCursorMode::Hidden))
+          saved.cursor_mode = static_cast<StreamCursorMode>(mode->get<int>());
       }
     }
     return loaded;
@@ -162,10 +194,16 @@ RemoteDisplaySettingsStore::GetResolutions(const std::string &device) const {
 bool RemoteDisplaySettingsStore::FollowsController(
     const std::string &device, const std::string &display_key) const {
   std::lock_guard lock(mutex_);
+  const auto follow = followed_displays_.find(device);
+  if (follow == followed_displays_.end() ||
+      std::none_of(follow->second.begin(), follow->second.end(),
+                   [&](const auto &key) { return MatchesDisplayPreference(key, display_key); }))
+    return false;
+  // A fixed mode saved by an older client overrides a stale follow choice.
   const auto found = fixed_resolutions_.find(device);
   return found == fixed_resolutions_.end() ||
          std::none_of(found->second.begin(), found->second.end(),
-                      [&](const auto &mode) { return mode.display_key == display_key; });
+                      [&](const auto &mode) { return MatchesDisplayPreference(mode.display_key, display_key); });
 }
 
 bool RemoteDisplaySettingsStore::RememberResolution(
@@ -178,32 +216,49 @@ bool RemoteDisplaySettingsStore::RememberResolution(
   try {
     const auto path = FixedResolutionPath(path_);
     auto store = ReadStore(path);
-    const auto &devices = store.at("devices");
+    auto &devices = store.at("devices");
     std::vector<DisplayResolutionPreference> fixed;
     if (const auto it = devices.find(device);
         it != devices.end() && !ReadDisplayResolutionPreferences(*it, fixed))
       return false;
-    std::erase_if(fixed, [&](const auto &mode) { return mode.display_key == preference.display_key; });
-    if (!follow_controller) {
+    auto &follow = store["follow_controller"];
+    if (!follow.is_object()) follow = Json::object();
+    std::vector<std::string> following;
+    if (const auto it = follow.find(device); it != follow.end())
+      following = ReadFollowKeys(*it);
+    const auto matches = [&](const auto &key) { return MatchesDisplayPreference(key, preference.display_key); };
+    std::erase_if(fixed, [&](const auto &mode) { return matches(mode.display_key); });
+    std::erase_if(following, matches);
+    if (follow_controller) {
+      if (following.size() >= kMaxResolutionDisplays) following.erase(following.begin());
+      following.push_back(preference.display_key);
+    } else {
       if (fixed.size() >= kMaxResolutionDisplays) fixed.erase(fixed.begin());
       fixed.push_back(preference);
     }
-    bool changed = ReplaceDevice(store, device, DisplayResolutionPreferencesJson(fixed));
+    bool changed = ReplaceDevice(devices, device, DisplayResolutionPreferencesJson(fixed));
+    if (ReplaceDevice(follow, device, following)) changed = true;
     // macOS implements DPI and resolution with the same display mode. A
     // later explicit fixed mode already captures its exact Retina backing.
-    std::string superseded_scale;
+    std::optional<std::map<std::string, int>> remaining_scales;
     if (!follow_controller && preference.pixel_size) {
-      superseded_scale = ScaleKey(preference.display_key, false);
+      const auto superseded = ScaleKey(preference.display_key, false);
       auto scales = store.find("scales");
-      if (scales != store.end() && scales->contains(device) && scales->at(device).is_object() &&
-          scales->at(device).erase(superseded_scale)) changed = true;
+      if (scales != store.end() && scales->contains(device) && scales->at(device).is_object()) {
+        auto &values = scales->at(device);
+        remaining_scales = ReadScales(values);
+        if (std::erase_if(*remaining_scales, [&](const auto &item) { return MatchesScale(item.first, superseded); })) {
+          values = *remaining_scales;
+          changed = true;
+        }
+      }
     }
     if (changed) WriteStore(path, store);
-    if (!superseded_scale.empty()) {
-      if (auto it = scales_.find(device); it != scales_.end()) it->second.erase(superseded_scale);
-    }
+    if (remaining_scales) scales_[device] = std::move(*remaining_scales);
     if (fixed.empty()) fixed_resolutions_.erase(device);
     else fixed_resolutions_[device] = std::move(fixed);
+    if (following.empty()) followed_displays_.erase(device);
+    else followed_displays_[device] = std::move(following);
     return true;
   } catch (const std::exception &) {
     return false;
@@ -215,8 +270,21 @@ int RemoteDisplaySettingsStore::GetScale(
   std::lock_guard lock(mutex_);
   const auto found = scales_.find(device);
   if (found == scales_.end()) return 0;
-  const auto it = found->second.find(ScaleKey(display.display_key, display.virtual_follow));
-  return it == found->second.end() ? 0 : it->second;
+  const auto key = ScaleKey(display.PreferenceKey(), display.virtual_follow);
+  const auto it = found->second.find(key);
+  if (it != found->second.end()) return it->second;
+  if (display.preference_key.empty()) return 0;
+  const auto instance = found->second.find(ScaleKey(display.display_key, display.virtual_follow));
+  if (instance != found->second.end()) return instance->second;
+  // Legacy DPI entries have no timestamps. Avoid picking an arbitrary
+  // monitor's scale if several previous IDs disagree.
+  int legacy = 0;
+  for (const auto &[saved, percent] : found->second) {
+    if (!MatchesScale(saved, key)) continue;
+    if (legacy && legacy != percent) return 0;
+    legacy = percent;
+  }
+  return legacy;
 }
 
 bool RemoteDisplaySettingsStore::RememberScale(
@@ -231,8 +299,9 @@ bool RemoteDisplaySettingsStore::RememberScale(
     auto store = ReadStore(path);
     auto &values = store["scales"][device];
     auto scales = ReadScales(values);
-    const auto key = ScaleKey(display.display_key, display.virtual_follow);
-    if (scales.size() >= kMaxScales && !scales.contains(key)) scales.erase(scales.begin());
+    const auto key = ScaleKey(display.PreferenceKey(), display.virtual_follow);
+    std::erase_if(scales, [&](const auto &item) { return MatchesScale(item.first, key); });
+    if (scales.size() >= kMaxScales) scales.erase(scales.begin());
     scales[key] = percent;
     if (values != scales) {
       values = scales;
@@ -283,10 +352,26 @@ bool RemoteDisplaySettingsStore::RememberToolbarSetting(
   if (it != toolbars_.end() && it->second.*setting == enabled) return true;
   auto saved = it == toolbars_.end() ? ToolbarPreferences{} : it->second;
   saved.*setting = enabled;
-  if (!SaveSetting(path_, "toolbar", device,
-                   {{"privacy_screen", saved.privacy_screen}, {"audio", saved.audio},
-                    {"microphone", saved.microphone}, {"fullscreen", saved.fullscreen},
-                    {"lock_remote", saved.lock_remote}})) return false;
+  return SaveToolbarLocked(device, saved);
+}
+
+bool RemoteDisplaySettingsStore::RememberCursorMode(const std::string &device, StreamCursorMode mode) {
+  if (device.empty() || mode < StreamCursorMode::Local || mode > StreamCursorMode::Hidden) return false;
+  std::lock_guard lock(mutex_);
+  const auto it = toolbars_.find(device);
+  auto saved = it == toolbars_.end() ? ToolbarPreferences{} : it->second;
+  if (saved.cursor_mode == mode) return true;
+  saved.cursor_mode = mode;
+  return SaveToolbarLocked(device, saved);
+}
+
+bool RemoteDisplaySettingsStore::SaveToolbarLocked(
+    const std::string &device, const ToolbarPreferences &saved) {
+  Json value{{"privacy_screen", saved.privacy_screen}, {"audio", saved.audio},
+             {"microphone", saved.microphone}, {"fullscreen", saved.fullscreen},
+             {"lock_remote", saved.lock_remote}};
+  if (saved.cursor_mode) value["cursor_mode"] = static_cast<int>(*saved.cursor_mode);
+  if (!SaveSetting(path_, "toolbar", device, value)) return false;
   toolbars_[device] = saved;
   return true;
 }

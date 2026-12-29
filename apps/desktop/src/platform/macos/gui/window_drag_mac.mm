@@ -413,14 +413,26 @@ static void AnimateStreamWindowFrame(NSWindow* window, NSRect start,
   AnimateStreamWindowFrame(window, start, _windowedFrame, duration, _deferredOverlay == nil);
 }
 
-- (void)willToggleFullscreen:(NSNotification*)notification {
-  NSWindow* window = notification.object;
+- (void)windowWillEnterFullScreen:(NSNotification*)notification {
+  // Winit saves isZoomed here. Hiding the Dock first changes visibleFrame
+  // and makes the maximized window look like an ordinary window.
+  if ([self.backendDelegate respondsToSelector:_cmd])
+    [self.backendDelegate windowWillEnterFullScreen:notification];
+  [self beginTransition:notification.object entering:YES];
+}
+
+- (void)windowWillExitFullScreen:(NSNotification*)notification {
+  if ([self.backendDelegate respondsToSelector:_cmd])
+    [self.backendDelegate windowWillExitFullScreen:notification];
+  [self beginTransition:notification.object entering:NO];
+}
+
+- (void)beginTransition:(NSWindow*)window entering:(BOOL)entering {
   NSView* content = window.contentView;
   if (_transitioning || _closing) return;
   _savedRedrawPolicy = content.layerContentsRedrawPolicy;
   _transitioning = YES;
-  if (!_holdsFullscreenPresentation &&
-      [notification.name isEqualToString:NSWindowWillEnterFullScreenNotification]) {
+  if (entering && !_holdsFullscreenPresentation) {
     // A session can enter fullscreen before its first resolution request.
     // Capture both restore sizes before hiding the titlebar, menu bar and Dock.
     _windowedContentSize = content.bounds.size;
@@ -480,10 +492,10 @@ static void AnimateStreamWindowFrame(NSWindow* window, NSRect start,
   }
 }
 
-- (void)didToggleFullscreen:(NSNotification*)notification {
+- (void)windowDidEnterFullScreen:(NSNotification*)notification {
   NSWindow* window = notification.object;
   [self finishTransition:window];
-  if ([notification.name isEqualToString:NSWindowDidEnterFullScreenNotification] && !_closing) {
+  if (!_closing) {
     if (self.immersiveFullscreen && !_topEdgeMonitor) [self monitorFullscreenTopEdge:window];
     const NSSize content = window.contentView.bounds.size;
     const CGFloat scale = window.backingScaleFactor;
@@ -494,19 +506,37 @@ static void AnimateStreamWindowFrame(NSWindow* window, NSRect start,
              std::lround(content.width * scale), std::lround(content.height * scale),
              scale, target.width, target.height, primaryScale);
   }
-  if ([notification.name isEqualToString:NSWindowDidExitFullScreenNotification]) {
-    _windowedFrame = NSZeroRect;
-    _windowedTitle = nil;
-    [self releaseFullscreenPresentation:window];
-    if (_minimizedFromFullscreen) {
-      const NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 2;
-      __weak CrossDeskStreamTransitionDelegate* weakSelf = self;
-      __weak NSWindow* weakWindow = window;
-      dispatch_async(dispatch_get_main_queue(), ^{
-        NSWindow* target = weakWindow;
-        if (target) [weakSelf miniaturizeWhenReady:target deadline:deadline];
-      });
-    }
+  if ([self.backendDelegate respondsToSelector:_cmd])
+    [self.backendDelegate windowDidEnterFullScreen:notification];
+}
+
+- (void)restoreWindowedPresentation:(NSWindow*)window {
+  // Restore the work area before Slint and Winit read the final zoom state.
+  [self releaseFullscreenPresentation:window];
+  _windowedFrame = NSZeroRect;
+  _windowedTitle = nil;
+}
+
+- (void)windowDidExitFullScreen:(NSNotification*)notification {
+  NSWindow* window = notification.object;
+  [self restoreWindowedPresentation:window];
+  if ([self.backendDelegate respondsToSelector:_cmd])
+    [self.backendDelegate windowDidExitFullScreen:notification];
+  // Slint refreshes its window state on resize. Software rendering delivered
+  // the last frame change during the animation, while the Dock was hidden.
+  // Metal already delivers it when finishTransition resumes notifications.
+  if (!_deferredOverlay && window.contentView.postsFrameChangedNotifications)
+    [NSNotificationCenter.defaultCenter postNotificationName:NSViewFrameDidChangeNotification
+                                                      object:window.contentView];
+  [self finishTransition:window];
+  if (_minimizedFromFullscreen) {
+    const NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 2;
+    __weak CrossDeskStreamTransitionDelegate* weakSelf = self;
+    __weak NSWindow* weakWindow = window;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      NSWindow* target = weakWindow;
+      if (target) [weakSelf miniaturizeWhenReady:target deadline:deadline];
+    });
   }
 }
 
@@ -523,9 +553,7 @@ static void AnimateStreamWindowFrame(NSWindow* window, NSRect start,
 }
 
 - (void)windowDidFailToEnterFullScreen:(NSWindow*)window {
-  [self releaseFullscreenPresentation:window];
-  _windowedFrame = NSZeroRect;
-  _windowedTitle = nil;
+  [self restoreWindowedPresentation:window];
   [self finishTransition:window];
   if ([self.backendDelegate respondsToSelector:_cmd])
     [self.backendDelegate windowDidFailToEnterFullScreen:window];
@@ -862,14 +890,6 @@ bool ConfigureStreamWindowLiveResize(void *opaque_slint_view,
       [center addObserver:delegate selector:@selector(recordActivation:)
                      name:NSWindowDidBecomeKeyNotification object:window];
       if (window.isKeyWindow) [delegate recordActivation:nil];
-      for (NSNotificationName name in @[NSWindowWillEnterFullScreenNotification,
-                                        NSWindowWillExitFullScreenNotification]) {
-        [center addObserver:delegate selector:@selector(willToggleFullscreen:) name:name object:window];
-      }
-      for (NSNotificationName name in @[NSWindowDidEnterFullScreenNotification,
-                                        NSWindowDidExitFullScreenNotification]) {
-        [center addObserver:delegate selector:@selector(didToggleFullscreen:) name:name object:window];
-      }
       [center addObserver:delegate selector:@selector(didDeminiaturize:)
                      name:NSWindowDidDeminiaturizeNotification object:window];
       [center addObserver:delegate selector:@selector(windowClosing:)
@@ -989,6 +1009,22 @@ bool MacFileDragScreenPoint(void* slint_view, float x, float y, int& screen_x, i
   screen_x = std::floor(screen.x);
   screen_y = std::floor(NSMaxY(NSScreen.screens.firstObject.frame) - screen.y);
   return true;
+}
+
+std::int64_t MacDisplayDragWindow(int screen_x, int screen_y, bool& external) {
+  if (!NSScreen.screens.count) return 0;
+  const NSPoint screen = NSMakePoint(screen_x, NSMaxY(NSScreen.screens.firstObject.frame) - screen_y);
+  const NSInteger top = [NSWindow windowNumberAtPoint:screen belowWindowWithWindowNumber:0];
+  external = top > 0 && ![NSApp windowWithWindowNumber:top];
+  return top;
+}
+
+bool MacDisplayDragPosition(void* slint_view, std::int64_t window_number,
+                            int screen_x, int screen_y, float& x, float& y) {
+  NSView* view = (__bridge NSView*)slint_view;
+  if (window_number <= 0 || view.window.windowNumber != window_number) return false;
+  const NSPoint screen = NSMakePoint(screen_x, NSMaxY(NSScreen.screens.firstObject.frame) - screen_y);
+  return PointInStreamView(view, [view.window convertPointFromScreen:screen], x, y);
 }
 
 bool MacFileDropPosition(void* slint_view, float& x, float& y) {

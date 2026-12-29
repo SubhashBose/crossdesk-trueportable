@@ -46,6 +46,7 @@ class FileTransferManager {
   void Poll();
   void Shutdown();
   FileBrowser& browser() { return browser_; }
+  uint32_t ListBrowserDirectory(const std::string& remote, const std::string& path, bool local);
   bool OpenBrowser(const std::string& remote);
   void SetBrowserSupport(PeerEventHandler* handler, const std::string& remote, bool supported,
                          HostPlatform platform, bool drag_sources);
@@ -95,14 +96,10 @@ class FileTransferManager {
                         const std::string& label, PeerEventHandler* expected = nullptr);
   void UpdateProgress(FileTransferState& state,
                       const file_transfer::SendState& progress,
-                      std::chrono::steady_clock::time_point now);
+                      TransferRates rates);
   void UpdateReceiveProgress(const file_transfer::ReceiveState& progress,
                              std::unordered_map<uint32_t, size_t>& notifications,
                              const std::string& remote_id);
-  struct ReceiveRateSample {
-    std::chrono::steady_clock::time_point updated;
-    uint64_t bytes = 0;
-  };
   std::mutex workers_mutex_, sessions_mutex_, wake_mutex_;
   std::condition_variable wake_;
   std::vector<std::future<void>> workers_;
@@ -114,8 +111,8 @@ class FileTransferManager {
   FileTransferState global_state_;
   // Keep received files separate from outgoing queues.
   FileTransferState received_state_;
-  // Guarded by received_state_.file_transfer_list_mutex_.
-  std::unordered_map<uint32_t, ReceiveRateSample> receive_rate_samples_;
+  // Received files and batches use unique local IDs and share the receive list lock.
+  std::unordered_map<uint32_t, TransferRateSampler> rate_samples_;
   // The batch headers and incoming reservations share the receive list lock.
   std::map<std::string, FileTransferState::FileTransferInfo> batches_;
   std::map<uint32_t, FileTransferState::FileTransferInfo> archived_uploads_;

@@ -1,4 +1,5 @@
 name: Publish MCP to npm
+run-name: ${{ inputs.dry_run && 'Preview' || 'Publish' }} ${{ github.ref_name }} on npm
 
 on:
   push:
@@ -34,6 +35,13 @@ jobs:
         run: |
           python3 scripts/version.py check mcp
           node apps/mcp/scripts/release-npm.cjs plan
+      # Persist the selected mode before building so retries can find this run.
+      - uses: actions/upload-artifact@v6.0.0
+        with:
+          name: release-plan-${{ steps.release.outputs.dry_run == 'false' && 'publish' || 'preview' }}
+          path: apps/mcp/package.json
+          if-no-files-found: error
+          overwrite: true
 
   build:
     needs: prepare
@@ -61,8 +69,36 @@ jobs:
           RELEASE_ARTIFACTS: ${{ runner.temp }}/mcp-release
         run: node apps/mcp/scripts/release-npm.cjs publish "$RELEASE_ARTIFACTS"
 
-  publish:
+  verify-install:
     needs: [prepare, validate]
+    if: needs.prepare.outputs.dry_run == 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm, windows-2022]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-node@v6.5.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: actions/download-artifact@v7.0.0
+        with:
+          name: mcp-package
+          path: ${{ runner.temp }}/mcp-release
+      # Install the exact candidate before publishing it. Only its optional
+      # platform dependency comes from the already published native release.
+      - name: Verify installed MCP, native CLI and stdio tools
+        shell: bash
+        working-directory: ${{ runner.temp }}/mcp-release
+        run: |
+          npm init -y
+          npm install --include=optional --ignore-scripts --no-audit --no-fund ./chunkdash-crossdesk-mcp-*.tgz
+          npm exec --offline -- crossdesk-mcp doctor --json --stdio --config-dir ./profile
+
+  publish:
+    needs: [prepare, validate, verify-install]
     if: needs.prepare.outputs.dry_run == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -91,4 +127,10 @@ jobs:
         env:
           RELEASE_DRY_RUN: "false"
           RELEASE_ARTIFACTS: ${{ runner.temp }}/mcp-release
+          RELEASE_RESULT: ${{ runner.temp }}/release-result.json
         run: node apps/mcp/scripts/release-npm.cjs publish "$RELEASE_ARTIFACTS"
+      - uses: actions/upload-artifact@v6.0.0
+        with:
+          name: release-result-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-result.json
+          if-no-files-found: error

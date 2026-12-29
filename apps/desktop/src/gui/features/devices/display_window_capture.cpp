@@ -13,6 +13,7 @@
 #include "interactive_desktop.h"
 #include "platform/windows/privacy/privacy_display_off.h"
 #include "platform/windows/screen_capturer/captured_cursor_state.h"
+#include "platform/windows/screen_capturer/display_label.h"
 #include "platform/windows/screen_capturer/screen_capturer_dxgi.h"
 #include "platform/windows/screen_capturer/screen_capturer_gdi.h"
 #include "platform/windows/screen_capturer/wgc_plugin_capturer.h"
@@ -38,13 +39,20 @@ std::optional<uint64_t> DisplayWindowCaptureRevision(const PrivacyController& pr
 #endif
 }
 
+// The primary backend follows the isolated desktop. During isolation
+// the only other source eligible for capture is the session's extension.
+bool IndependentCaptureAvailable(bool extension) {
 #ifdef _WIN32
-bool PhysicalDisplayCaptureAvailable() {
-  // The privacy guard can run in the frontend while the service owns capture.
-  return GetWindowsPrivacyOutputState() == PrivacyOutputState::inactive &&
-         IsCurrentSessionUserDesktopActive();
-}
+  const auto output = GetWindowsPrivacyOutputState();
+  return IsCurrentSessionUserDesktopActive() &&
+         (output == PrivacyOutputState::inactive ||
+          (output == PrivacyOutputState::isolated && extension));
+#elif defined(__APPLE__)
+  return extension || !GetMacPrivacyCaptureState().IsolatedTarget();
+#else
+  return true;
 #endif
+}
 
 std::unique_ptr<ScreenCapturer> CreateDisplayCapture() {
 #if defined(_WIN32)
@@ -52,7 +60,9 @@ std::unique_ptr<ScreenCapturer> CreateDisplayCapture() {
 #elif defined(__APPLE__)
   return std::make_unique<ScreenCapturerSck>();
 #elif defined(__linux__) && !defined(__OHOS__)
-  return std::make_unique<ScreenCapturerX11>();
+  auto capture = std::make_unique<ScreenCapturerX11>();
+  capture->RequireOutput();
+  return capture;
 #else
   return nullptr;
 #endif
@@ -79,9 +89,17 @@ bool SessionDeviceManager::SupportsDisplayWindows() const {
 std::vector<std::string> SessionDeviceManager::DisplayViewers(
     int slot, std::optional<bool> separate_cursor) const {
   std::vector<std::string> viewers;
+#ifdef __APPLE__
+  const auto binding = CaptureBinding(slot);
+  if (!binding.binding) return viewers;
+  const bool legacy = binding.stream_id == MakeDisplayStreamId(slot);
+#endif
   std::shared_lock lock(owner_.connection_status_mutex_);
   for (const auto& [id, sub] : owner_.controller_displays_) {
     if (!sub.Wants(slot)) continue;
+#ifdef __APPLE__
+    if (sub.view.revision ? !sub.view.Matches(slot, binding) : !legacy) continue;
+#endif
     // The primary backend handles cursor presentation itself. Independent
     // captures have distinct versions with and without an embedded cursor.
     if (separate_cursor && *separate_cursor != sub.SeparateCursor(slot)) continue;
@@ -94,8 +112,9 @@ bool SessionDeviceManager::PrepareIndependentDisplay(int slot, bool separate_cur
   const auto revision = DisplayWindowCaptureRevision(owner_.privacy_);
   if (!SupportsDisplayWindows() || !revision) return false;
 #ifdef _WIN32
-  if (owner_.DeferDisplayPublication() || !PhysicalDisplayCaptureAvailable()) return false;
+  if (owner_.DeferDisplayPublication()) return false;
 #endif
+  if (!IndependentCaptureAvailable(slot == ExtendedDisplaySlot())) return false;
   const auto displays = display_info_list();
   if (size_t(slot) >= displays.size() || !displays[slot].handle ||
       displays[slot].width <= 0 || displays[slot].height <= 0) return false;
@@ -125,8 +144,14 @@ void SessionDeviceManager::UpdateDisplayCaptures() {
     std::shared_lock lock(owner_.connection_status_mutex_);
     for (const auto& [id, sub] : owner_.controller_displays_) {
       if (owner_.UsesHostMirror(id)) continue;
+#ifdef __APPLE__
+      if (const auto slot = sub.selection.target; slot >= 0) {
+        if (slot == primary) primary_needed = true;
+        else requested[{slot, sub.separate_main_cursor, *revision}] = true;
+      }
+#endif
       if (sub.Wants(primary)) primary_needed = true;
-      if (sub.main_slot != primary)
+      if (sub.main_slot >= 0 && sub.main_slot != primary)
         requested[{sub.main_slot, sub.separate_main_cursor, *revision}] = true;
       for (int slot : sub.windows)
         if (slot != primary && slot != sub.main_slot)
@@ -136,22 +161,30 @@ void SessionDeviceManager::UpdateDisplayCaptures() {
 
   if (requested.empty() && display_captures_.empty()) return;
 #ifdef _WIN32
-  if (!requested.empty() && (owner_.DeferDisplayPublication() || !PhysicalDisplayCaptureAvailable()))
+  if (!requested.empty() && owner_.DeferDisplayPublication())
     requested.clear();
 #endif
   const auto displays = display_info_list();
   std::erase_if(requested, [&](const auto& request) {
     const int slot = request.first.slot;
-    return slot < 0 || size_t(slot) >= displays.size() ||
-           size_t(slot) >= DisplayStreamCount() ||
+    const bool extended = slot == ExtendedDisplaySlot();
+    return slot < 0 || size_t(slot) >= displays.size() || !IndependentCaptureAvailable(extended) ||
+#ifdef __APPLE__
+           !displays[slot].stream.binding ||
+#else
+           (size_t(slot) >= DisplayStreamCount() && !extended) ||
+#endif
            !displays[slot].handle || displays[slot].width <= 0 || displays[slot].height <= 0;
   });
   // The last viewer of the primary output may have disconnected or closed
   // its detached window. Retire the unused feed without changing any view.
   const auto now = std::chrono::steady_clock::now();
   if (!primary_needed && now >= next_primary_retry_) {
-    const auto main = std::find_if(requested.begin(), requested.end(),
-                                   [](const auto& entry) { return entry.second; });
+    // The extra stream has no slot in the original backend. Its independent
+    // capturer stays live even when it is the only main view.
+    const auto main = std::find_if(requested.begin(), requested.end(), [&](const auto& entry) {
+      return entry.second && entry.first.slot != ExtendedDisplaySlot();
+    });
     if (main != requested.end()) {
       const int slot = main->first.slot;
       if (SwitchPrimaryDisplay(slot) == 0)
@@ -232,13 +265,25 @@ bool SessionDeviceManager::StartIndependentCapture(
 bool SessionDeviceManager::StartDisplayWindowCapture(
     DisplayCaptureKey key, DisplayCapture& capture, std::unique_ptr<ScreenCapturer> backend, int fps) {
   if (!backend) return false;
-  const std::string wire_stream = MakeDisplayStreamId(key.slot);
+#ifdef __APPLE__
+  const auto binding = capture.target->stream;
+  if (!binding.binding) return false;
+#else
+  const RemoteDisplayBinding binding{1, MakeDisplayStreamId(key.slot)};
+#endif
   // The backend's local index can differ from the negotiated stream slot.
   const auto input = std::make_shared<DisplayCapture::Source>();
 #ifdef _WIN32
   if (key.separate_cursor) input->cursor_monitor = capture.target->handle;
 #endif
-  const auto send = [this, key, wire_stream, input](
+  const bool extension = key.slot == ExtendedDisplaySlot();
+#ifdef _WIN32
+  if (extension) {
+    const auto device = FindExtendedVddDeviceName();
+    if (device.empty() || GetDisplayLabel(device) != capture.target->name) return false;
+  }
+#endif
+  const auto send = [this, key, binding, input, extension](
       unsigned char* data, int size, int width, int height, const char* source,
       const MiniRtcNativeVideoFrame* native) {
 #ifdef _WIN32
@@ -249,21 +294,27 @@ bool SessionDeviceManager::StartDisplayWindowCapture(
 #endif
     // A queued frame or idle refresh may outlive its original cover filter.
     if (size <= 0 || !source || input->stream != source || owner_.selected_display_ == key.slot ||
-        DisplayWindowCaptureRevision(owner_.privacy_) != key.privacy_revision) return;
+        DisplayWindowCaptureRevision(owner_.privacy_) != key.privacy_revision ||
+        !IndependentCaptureAvailable(extension)) return;
 #if defined(_WIN32)
     input->last_frame.store(std::chrono::steady_clock::now(), std::memory_order_relaxed);
-    if (owner_.DeferDisplayPublication() || !PhysicalDisplayCaptureAvailable()) return;
+    if (owner_.DeferDisplayPublication()) return;
     if (input->cursor_monitor && input->embedded != current_capture_frame.cursor_embedded) {
       input->embedded = current_capture_frame.cursor_embedded;
       SharedCapturedCursorState().UpdateIndependent(input->embedded, input->cursor_monitor);
     }
 #endif
+    const auto& wire_stream = binding.stream_id;
     MiniRtcVideoFrame frame{};
     frame.data = reinterpret_cast<const char*>(data);
     frame.size = size;
     frame.width = width;
     frame.height = height;
     frame.native_frame = native;
+#ifdef __APPLE__
+    if (CaptureBinding(key.slot) != binding) return;
+    owner_.UpdateDisplaySelections(key.slot, wire_stream);
+#endif
     for (const auto& id : DisplayViewers(key.slot, key.separate_cursor)) {
       if (owner_.UsesHostMirror(id)) continue;
       if (!owner_.DisplayResolutionsReadyForCapture(id) ||
@@ -281,6 +332,9 @@ bool SessionDeviceManager::StartDisplayWindowCapture(
   if (backend->Init(fps, send) == 0) {
     const auto candidates = backend->GetDisplayInfoList();
     const auto match = std::find_if(candidates.begin(), candidates.end(), [&](const DisplayInfo& d) {
+#ifdef _WIN32
+      if (extension && d.name != capture.target->name) return false;
+#endif
       return d.handle == capture.target->handle;
     });
     if (match != candidates.end()) {
@@ -293,7 +347,7 @@ bool SessionDeviceManager::StartDisplayWindowCapture(
 #ifdef _WIN32
         const char* method = dynamic_cast<ScreenCapturerDxgi*>(backend.get()) ? "DXGI"
             : dynamic_cast<WgcPluginCapturer*>(backend.get()) ? "WGC" : "GDI";
-        LOG_INFO("Independent capture for {}: {} on {}, target {} fps, separate_cursor={}", wire_stream,
+        LOG_INFO("Independent capture for {}: {} on {}, target {} fps, separate_cursor={}", binding.stream_id,
                  method, match->name, fps, key.separate_cursor);
 #endif
         capture.source = input;

@@ -71,22 +71,33 @@ python3 apps/harmony/tests/run.py --desktop
 
 鸿蒙输入法可能消费硬件 Ctrl 组合键。`KeyboardHost` 在 `onKeyPreIme` 中把 Ctrl/Meta 及组合键交给原 Slint 按键分发；普通文本与 Ctrl+Space 保留系统输入法路径。输入法自身的全选、剪切、复制、粘贴、移动和选区回调也交给 Slint TextInput。公共 ID 格式化定时器改为通过 `running` 属性启停，避免原生重复定时器持续清除选区，修复同时适用于其他桌面平台。
 
-系统 Ctrl+V 提供的剪贴板读取授权只能使用一次。显式粘贴使用独立的 `clipboardPaste` 请求，后台同步先检查 `READ_PASTEBOARD` 权限，避免公共剪贴板轮询抢先消费粘贴授权。剪贴板服务按顺序执行，读取失败不会伪装成成功的空字符串。已接入 `SystemPasteboard.update` 变更通知，隐藏/失焦窗口也向公共桌面投递 `SDL_EVENT_CLIPBOARD_UPDATE`，同步去重、大小限制及会话过滤继续复用 `ClipboardController`。后台读取使用按变更版本失效的缓存，读取期间再次变更会重读，撤权会清空缓存并拒绝结果。显式粘贴不进入后台缓存。当前普通调试包没有 `READ_PASTEBOARD` 的签名 ACL，因此跨应用后台同步的授权实机验收尚未完成。权限限制参见[系统剪贴板说明](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides-v5/use_pasteboard_to_copy_and_paste-V5)。
+自动同步通过 `SystemPasteboard.update` 和轮询检测新复制的文本。后台读取先检查 `READ_PASTEBOARD`，读取失败和剪贴板无文本分别处理。失去读取权限时会清空 ArkTS 缓存，远端复制的文本仍可写入本机。恢复权限后自动重新检查剪贴板。
+
+没有自动读取权限时，在已开启同步的远程窗口按 `Ctrl+V`，CrossDesk 会尝试使用系统为这次粘贴提供的单次读取授权。显式读取走 `clipboardPaste`，文本只发给当前控制的设备，不进入后台同步缓存。支持写入确认的远端会先确认剪贴板写入，随后才收到按键。后台轮询和等待确认都不会消耗单次授权。该路径仍需在真机上验证系统是否提供单次授权。
 
 ## 全局输入和后台剪贴板权限
 
 `KeyboardHook` 使用 API 21 的 `OH_Input_AddKeyEventHook`，而不是局部窗口监听或热键订阅。共享 `SessionDeviceManager` 决定捕获生命周期，原生回调仅进入公共按键队列；窗口失焦、撤权和取消时释放捕获状态，未知按键/未捕获的释放事件交回系统。卸载失败后回调只放行，不再访问已销毁的会话。未授权时继续使用原 Slint 窗口事件；收到授权变化后自动重试，不因周期性失败重试打断用户正按住的回退组合键。
 
-本机 API 26 SDK 的 `PermissionDefinitions.json` 将 `HOOK_KEY_EVENT` 定义为 `system_basic / manual_settings`（tablet、2in1），将 `READ_PASTEBOARD` 定义为 `system_basic / user_grant`，二者均需签名 profile 中获批的 ACL。代码声明不能替代签名授权。`DesktopAccess` 串行处理系统授权界面，每次启动只引导一次；用户取消后不循环弹窗，并监听自身权限变化。键盘使用 `openPermissionOnSetting`，剪贴板使用 `requestPermissionsFromUser`。普通开发包不声明这两项权限，也不打开无法使用的授权页。
+PC 发布包和 CI 产物默认声明 `READ_PASTEBOARD`，普通调试包默认不声明。请为 PC 包名 `com.chunkdash.crossdesk` [申请相应 ACL 并配置签名 Profile](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/get-pastedata-permission-guidelines/)。运行时仍以系统授权为准。`DesktopAccess` 使用 `requestPermissionsFromUser` 申请读取权限，监听授权变化，未获授权时提示一次。全局键盘钩子单独使用 `openPermissionOnSetting`。
+
+| 构建参数 | 剪贴板读取 | 全局键盘钩子 |
+| --- | --- | --- |
+| 默认调试构建 | 关闭 | 关闭 |
+| `--release` 或 `--clipboard-permission` | 开启 | 关闭 |
+| `--desktop-permissions` | 开启 | 开启 |
+| `--desktop-permissions --no-clipboard-permission` | 关闭 | 开启 |
+
+使用没有剪贴板 ACL 的 Profile 时，可加 `--no-clipboard-permission` 覆盖发布包的默认值。自动同步文本不需要申请 `HOOK_KEY_EVENT`。
 
 获得获批 profile 后，导出一项 DevEco `signingConfigs` 配置到仓库外的私有 JSON 文件，`material.certpath`、`material.storeFile`、`material.profile` 使用绝对路径：
 
 ```sh
 python3 apps/harmony/scripts/build.py --reuse-runtime \
-  --desktop-permissions --signing-config /absolute/private/signing.json --install
+  --clipboard-permission --signing-config /absolute/private/signing.json --install
 ```
 
-`--desktop-permissions` 生成权限声明、用途说明和授权流程开关；`--signing-config` 生成签名配置并选择 `entry-default-signed.hap` 安装。生成的配置仅位于忽略的 `.native` 缓存，文件权限为 `0600`。无签名参数时仍输出普通 `entry-default-unsigned.hap`。可单独用 `--desktop-permissions` 做带权限声明的编译检查，不能据此认为已获得权限或可安装到真机。
+`--signing-config` 生成签名配置并选择 `entry-default-signed.hap` 安装。生成的配置仅位于忽略的 `.native` 缓存，文件权限为 `0600`。无签名参数时输出 `entry-default-unsigned.hap`，仅验证构建和权限声明。
 
 远程 `lock_workstation` 命令已接到经过采集/输入授权检查的 Meta+L 路径，先释放残留键鼠，发送后配对释放，失败保留待清理状态。Windows `send_sas` 没有等价的鸿蒙公开接口，明确返回不支持；移动端仅在被控端为 Windows 时显示系统组合键按钮。普通 Ctrl/Alt/Meta 组合键由原生钩子按原顺序转发，系统最终允许拦截哪些保留键仍需授权后的真机验证。
 
@@ -225,6 +236,7 @@ xmake run slint_popup_render_test
 - 真机被控端：录屏和输入注入的授权、拒绝、撤销、私密场景恢复；系统声音采集；已实现启动时连接的多显示器枚举、切换和输入映射，但模拟器只有一个屏幕。输入注入仅在采集有效且系统授权时执行。
 - 真机主控音频听感、长时间连接、多会话及桌面墙批量操作；目前远程画面通过合成测试源验证。
 - 文件传输中途取消、大文件与磁盘满、用户撤销目录授权、后台多任务传输；基础发送、接收及重启授权已经通过。
+- 双栏文件传输回归（#1340）。未选择接收目录时，本机栏应打开应用内的 `Received Files`，主目录的「上一级」不可用。在设置中选择有读写权限的公共目录并保存，重开文件传输窗口后检查本机栏、子目录往返及中文文件名。撤销授权后应显示读取错误，不能悄悄改用其他目录。以上各项都应保持远端栏的初始目录不变。
 - 系统自启动后的真机重启/登录验收、系统服务和隐私遮罩；自启动状态、设置引导及返回刷新已接入，开启/关闭由用户在系统设置管理。无人值守的持久录屏/输入授权路径仍需带 ACL 的真机验收，详见上文。原生托盘已接入，仅在系统报告支持时启用。
 - 多屏被控：MiniRTC 在初始化时协商 DisplayN；已协商屏幕拔出后保留编号、恢复到仍可用的屏幕，重新插入可恢复。运行中新增屏幕需要重新初始化连接端（当前重启应用），不能直接向已有会话发送未协商的流。切屏通过重新启动系统采集实现，系统可能再次要求授权，尚不能视为与其他 PC 无感切换完全一致。
 - 全局键盘钩子的授权实机验收、系统保留键在不同 PC 固件上的路由、Meta+L 实际锁屏效果及跨应用后台剪贴板同步。无 ACL 开发包只能验证拒绝/回退路径；模拟 SDK 的成功测试不能替代系统授权后的端到端验收。
@@ -248,7 +260,7 @@ xmake run slint_popup_render_test
 - `../native/capture.cpp`：原生采集生命周期、异步授权状态、音视频缓冲处理。
 - `../native/capture_surface.cpp`：系统录屏 Surface 的 NativeImage/GLES 读取、方向变换及线程资源管理。
 - `../native/input.cpp` / `key_mapping.h`：被控键鼠注入、扩展扫描码映射、按键快照对账及授权/断开后的释放。
-- `FileHost.ets`：系统文件选择器、URI 读取快照、目录持久授权及进程启动时激活。未选公共目录时接收文件保存在应用 `files/desktop/Received Files`；可在共享设置中选择公开目录。
+- `FileHost.ets` 负责系统文件选择器、URI 读取快照和目录授权。未设置接收目录时，文件保存在应用的 `files/desktop/Received Files`。文件传输窗口的本机栏通过「选择文件夹」临时访问公共目录，已选目录会列在当前窗口的目录树中。要更改默认接收目录，请在共享设置中选择并保存，应用下次启动时会重新激活该目录的授权。
 - `TrayHost.ets` / `tray.cpp`：PC 系统托盘事件接回公共桌面的显示、设置和退出回调。
 - `AutostartHost.ets` / `platform/harmony/harmony_autostart.h`（桌面源码目录）：异步查询系统自启动状态，提供共享设置页的只读状态及刷新桥接。
 - `platform/harmony/gui/window_state.h`（桌面源码目录）：原生窗口激活状态用于公共音频、剪贴板和输入释放逻辑。

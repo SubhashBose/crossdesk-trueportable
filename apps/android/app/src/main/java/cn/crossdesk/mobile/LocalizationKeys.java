@@ -11,6 +11,7 @@ final class LocalizationKeys {
         IDS.put("跟随系统主题", R.string.text_484092c739e4a3f9);
         IDS.put("亮色", R.string.text_300cb577254eaa90);
         IDS.put("暗色", R.string.text_29edc1452effafa6);
+        IDS.put("使用摄像头挖孔区域", R.string.text_2613ef239f44ce59);
         IDS.put("切换应用时进入画中画", R.string.text_001b6984b9c4a055);
         IDS.put("实体按键替代", R.string.text_6d6d42a095b85441);
         IDS.put("右 Ctrl → 远端 Win", R.string.text_176b1211c8266faa);
@@ -65,7 +66,7 @@ final class LocalizationKeys {
         IDS.put("刷新公告", R.string.text_33e7584cd5c252d7);
         IDS.put("剪贴板", R.string.text_8c10e2c1728ddf8e);
         IDS.put("双向自动同步文本剪贴板", R.string.text_942ec7468150ec6c);
-        IDS.put("仅本次会话。返回前台时会发送新复制的文本。远端复制的文本会覆盖本机剪贴板。", R.string.text_90d6c18906df36df);
+        IDS.put("默认开启。返回前台时会发送新复制的文本。远端复制的文本会覆盖本机剪贴板。", R.string.text_1c05562d6aaf79e2);
         IDS.put("剪贴板中没有文本", R.string.text_517405bc78cc0f2f);
         IDS.put("加载中…", R.string.text_4927a53bcc886afb);
         IDS.put("加载更多", R.string.text_af90a08fec8ee28d);
@@ -254,6 +255,8 @@ final class LocalizationKeys {
         IDS.put("跟随指针", R.string.text_b6cd8dc78a0aa7dd);
         IDS.put("虚拟鼠标按键跟随指针", R.string.text_98bb56f75aa477fa);
         IDS.put("翻转滚轮方向", R.string.text_2e567e3045bf92aa);
+        IDS.put("全屏时自动捕获外接鼠标", R.string.text_6d34e03048a5c20a);
+        IDS.put("捕获后更容易点击桌面边缘，但鼠标速度可能改变。按 Ctrl+Alt+Enter 可切换捕获。", R.string.text_ed8969ca7594f5ce);
         IDS.put("互换 Ctrl 与 Cmd", R.string.text_7d1a4301da31092e);
         IDS.put("拖动虚拟鼠标", R.string.text_537f1d58c460e682);
         IDS.put("被控端已通过组合键解除隐私屏。点击“锁定”将重新开启隐私屏，并禁止本机使用组合键解锁。", R.string.text_62c199f37bf95869);
@@ -348,8 +351,11 @@ final class LocalizationKeys {
         IDS.put("，已保存密码", R.string.text_ba9a792d063a8c86);
         IDS.put("，接收 ", R.string.text_f4c1f9d7896760a7);
         IDS.put("，点击重试", R.string.text_42237b5ec70c26f3);
+        IDS.put("跟随本机屏幕", R.string.text_921c2bb28de554c2);
         IDS.put("被控端分辨率", R.string.text_59c9dca5568a6cd3);
         IDS.put("设备不支持", R.string.text_36e0073276c0e39f);
+        IDS.put("屏幕尺寸自适应调整中", R.string.text_5bea496f18071b39);
+        IDS.put("被控端无法启用虚拟显示驱动（VDD），分辨率可能受限。", R.string.text_61cdb7d0e92d0840);
         IDS.put("等待电脑端确认…", R.string.text_7b3440ad0f81b811);
         IDS.put("将配对信息添加到被控端的可信设备列表，并核对指纹。", R.string.text_728ea431051d269e);
         IDS.put("本机配对信息", R.string.text_56a998ff5c730e20);

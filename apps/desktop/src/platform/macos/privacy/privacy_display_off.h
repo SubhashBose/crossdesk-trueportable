@@ -30,13 +30,16 @@ class MacPrivacyDisplayOff {
   ~MacPrivacyDisplayOff();
   bool Start(std::string& error, const MacViewportConfig& config);
   bool PollStart();
+  bool Resize(const MacViewportConfig& config);
   bool Healthy() const;
   void Stop(bool wait = true);
   bool running() const { return socket_ >= 0; }
   bool recovered() const { return !running() && child_ < 0 && previous_displays_.empty(); }
-  CGDirectDisplayID target() const { return target_; }
+  bool HasOriginalDisplay(CGDirectDisplayID id) const;
+  CGDirectDisplayID target() const { return resizing_ ? 0 : target_; }
 
  private:
+  bool resizing_ = false;
   int socket_ = -1;
   pid_t child_ = -1;
   CGDirectDisplayID target_ = 0;
@@ -59,12 +62,14 @@ class MacDisplayLease {
   ~MacDisplayLease();
   bool Start(std::string& error, const MacViewportConfig* follow = nullptr);
   bool PollStart();
+  bool Resize(const MacViewportConfig& config);
   bool Healthy() const;
   void Stop(bool wait = true);
   bool running() const { return acquired_; }
   bool recovered() const;
   CGDirectDisplayID target() const { return target_; }
   static bool PrivacyActive();
+  static bool PreservesDisplay(CGDirectDisplayID id);
   static bool Supported();
 
  private:

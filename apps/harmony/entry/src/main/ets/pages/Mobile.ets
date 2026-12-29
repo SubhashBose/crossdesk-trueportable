@@ -338,7 +338,7 @@ struct Mobile {
         }
         Row({ space: 4 }) {
           Text(device.id.includes(':') ? device.id : `ID ${device.id}`).fontSize(10).fontColor(this.theme.secondary).layoutWeight(1)
-          if (device.remember) { MobileIcon({ name: 'key', iconExtent: 11, color: this.theme.secondary }).accessibilityText(tr("已保存密码")) }
+          if (device.remember && !device.savedPasswordRejected) { MobileIcon({ name: 'key', iconExtent: 11, color: this.theme.secondary }).accessibilityText(tr("已保存密码")) }
           Text(device.id.includes(':') ? 'IP' : this.controller?.presence.online(device.id, this.controller?.now() ?? 0) ? tr("在线") : tr("离线")).fontSize(10)
             .fontColor(this.controller?.presence.online(device.id, this.controller?.now() ?? 0) ? this.theme.green : this.theme.secondary)
         }.width('100%')
@@ -447,6 +447,13 @@ struct Mobile {
     }.width('100%').constraintSize({ minHeight: 44 })
       .gesture(LongPressGesture().onAction(() => { if (help) this.controller?.toast(help); }))
   }
+  @Builder
+  ClipboardSettings() {
+    this.SettingsToggle(tr("双向自动同步文本剪贴板"), this.state.clipboardSync, '',
+      (value: boolean) => this.controller?.setClipboardSync(value))
+    Text(tr("默认开启。返回前台时会发送新复制的文本。远端复制的文本会覆盖本机剪贴板。"))
+      .fontSize(13).fontColor(this.theme.secondary).width('100%')
+  }
   private profileLabel(device?: RecentDevice): string {
     if (!device) return tr("全局默认设置");
     const name = device.alias || device.name;
@@ -513,6 +520,10 @@ struct Mobile {
       this.SectionTitle(tr("键盘"))
       Column() {
         this.SettingsToggle(tr("点击输入框自动弹出键盘"), this.state.autoKeyboard, '', (value: boolean) => this.controller?.setAutoKeyboard(value))
+      }.padding(12).width('100%').backgroundColor(this.theme.surface).borderRadius(26).border({ width: 0.5, color: this.theme.line })
+      this.SectionTitle(tr("剪贴板"))
+      Column() {
+        this.ClipboardSettings()
       }.padding(12).width('100%').backgroundColor(this.theme.surface).borderRadius(26).border({ width: 0.5, color: this.theme.line })
       Column() {
         this.SectionTitle(tr("光标贴边时画面行为"))
@@ -1003,6 +1014,7 @@ struct Mobile {
     } else if (this.state.modal === 'clipboard') {
       Column({ space: 16 }) {
         this.SheetHeader(tr("剪贴板"))
+        this.ClipboardSettings()
         Text(tr("发送文本后，点击“粘贴到远端”使用。")).fontSize(13).fontColor(this.theme.secondary).width('100%')
         TextArea({ text: this.state.clipboardText, placeholder: tr("要发送到远端的文本") }).fontSize(15).height(120).borderRadius(12).barState(BarState.Off)
           .backgroundColor(this.theme.input).fontColor(this.theme.ink).placeholderColor(this.theme.secondary)
@@ -1029,7 +1041,7 @@ struct Mobile {
     } else if (this.state.modal === 'displays') {
       Column({ space: 12 }) {
         this.SheetHeader(tr("显示器"))
-        if (!this.state.displays.length) { this.Footer(tr("等待远端屏幕信息")) }
+        if (!this.state.displays.some((screen: RemoteDisplay) => screen.available !== false)) { this.Footer(tr("等待远端屏幕信息")) }
         ForEach(this.state.displays, (screen: RemoteDisplay, index: number) => {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 12 }) {
@@ -1038,6 +1050,7 @@ struct Mobile {
               if (index === this.state.selectedDisplay) { MobileIcon({ name: 'check', iconExtent: 20, color: this.theme.blue }) }
             }.padding(14).width('100%')
           }.width('100%').padding(0).backgroundColor(index === this.state.selectedDisplay ? this.theme.selectedDisplay : this.theme.background).borderRadius(12)
+            .visibility(screen.available === false ? Visibility.None : Visibility.Visible)
             .enabled(!this.state.displayFixed && (this.controller?.canSelectDisplay(index) ?? false))
             .onClick(() => this.controller?.selectDisplay(index))
         })

@@ -10,11 +10,12 @@
 #import <Foundation/Foundation.h>
 #include <cstdlib>
 #include <string>
+#include <utility>
 
 namespace crossdesk {
 
 namespace {
-constexpr uint32_t kPermissionRefreshIntervalVisibleMs = 500;
+constexpr uint32_t kPermissionRefreshIntervalMs = 500;
 
 NSURL* BundledMicrophoneInstaller() {
   NSBundle* bundle = NSBundle.mainBundle;
@@ -39,6 +40,17 @@ void OpenPrivacyPreferences(const char *pane) {
   system(command.c_str());
 }
 } // namespace
+
+struct GuiRuntime::MacPermissionNotifications {
+  id activation = nil;
+  id accessibility = nil;
+  bool pending = false;
+
+  ~MacPermissionNotifications() {
+    [NSNotificationCenter.defaultCenter removeObserver:activation];
+    [NSDistributedNotificationCenter.defaultCenter removeObserver:accessibility];
+  }
+};
 
 void GuiRuntime::StartMacPermissionMigration(bool retry) {
   if (mac_permission_migration_task_.valid()) return;
@@ -98,7 +110,22 @@ void GuiRuntime::OpenScreenRecordingPreferences() {
   }
 }
 
-void GuiRuntime::RefreshMacPermissionStatus(bool force) {
+void GuiRuntime::SyncMacPermissionStatus(void* dialog_view) {
+  if (!mac_permission_notifications_) {
+    mac_permission_notifications_ = std::make_shared<MacPermissionNotifications>();
+    std::weak_ptr<MacPermissionNotifications> weak = mac_permission_notifications_;
+    // Coalesce events on the GUI thread. Only a fresh TCC check can grant access.
+    auto changed = ^(NSNotification*) {
+      if (auto observer = weak.lock()) observer->pending = true;
+    };
+    mac_permission_notifications_->activation = [NSNotificationCenter.defaultCenter
+        addObserverForName:NSApplicationDidBecomeActiveNotification object:NSApp
+                     queue:NSOperationQueue.mainQueue usingBlock:changed];
+    mac_permission_notifications_->accessibility = [NSDistributedNotificationCenter.defaultCenter
+        addObserverForName:@"com.apple.accessibility.api" object:nil
+                     queue:NSOperationQueue.mainQueue usingBlock:changed];
+  }
+  bool force = std::exchange(mac_permission_notifications_->pending, false);
   if (mac_permission_migration_task_.valid() &&
       mac_permission_migration_task_.wait_for(std::chrono::seconds(0)) ==
           std::future_status::ready) {
@@ -112,10 +139,20 @@ void GuiRuntime::RefreshMacPermissionStatus(bool force) {
     }
     force = true;
   }
+  if (!force && mac_permission_status_initialized_) {
+    NSWindow* window = ((__bridge NSView*)dialog_view).window;
+    if (!window || !window.isVisible || window.isMiniaturized || NSApp.isHidden ||
+        !(window.occlusionState & NSWindowOcclusionStateVisible)) return;
+  }
+  RefreshMacPermissionStatus(force);
+}
+
+void GuiRuntime::RefreshMacPermissionStatus(bool force) {
+  // A denied input controller can retry on every UI tick.
   const uint32_t now = static_cast<uint32_t>(SDL_GetTicks());
   if (!force && mac_permission_status_initialized_ &&
       now - mac_permission_last_check_tick_ <
-          kPermissionRefreshIntervalVisibleMs) {
+          kPermissionRefreshIntervalMs) {
     return;
   }
 
@@ -143,6 +180,7 @@ void GuiRuntime::RefreshMacPermissionStatus(bool force) {
   if (old_screen_recording_granted !=
           mac_screen_recording_permission_granted_ ||
       old_accessibility_granted != mac_accessibility_permission_granted_) {
+    privacy_.MacPermissionsChanged();
     LOG_INFO("macOS permission status: screen_recording={}, accessibility={}",
              mac_screen_recording_permission_granted_,
              mac_accessibility_permission_granted_);

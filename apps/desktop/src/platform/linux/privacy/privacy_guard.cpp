@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 by DI JUNKUN, All Rights Reserved. */
 #include "privacy_guard.h"
+#include "../../common/input/local_shortcuts.h"
 #include "../virtual_display/evdi_display.h"
 #include "../virtual_display/evdi_mode.h"
 
@@ -32,6 +33,7 @@
 #include <vector>
 
 namespace crossdesk {
+extern std::map<int, int> vkCodeToX11KeySym;
 namespace {
 using Clock = std::chrono::steady_clock;
 using Gamma = std::unique_ptr<XRRCrtcGamma, decltype(&XRRFreeGamma)>;
@@ -171,11 +173,11 @@ class NativePrivacy {
         devices.begin(), devices.end(), [](const auto& d) { return d.touch; });
     SetText(reply_.capability_reason,
             std::string(display_off ? "X11 EVDI privacy" : "X11 privacy black screen") +
-            (reply_.input_supported ? " available; local recovery: Ctrl+Alt+Shift+F12"
+            (reply_.input_supported ? " available"
                                     : " available; touchscreen input blocking is unavailable"));
   }
 
-  void SetLocalUnlockAllowed(bool allowed) { allow_local_unlock_ = allowed; }
+  void SetUnlockShortcut(int chord) { unlock_shortcut_ = chord; }
 
   void Enable(bool block_input, bool display_off) {
     ++reply_.generation;
@@ -656,7 +658,11 @@ class NativePrivacy {
         }))
       return;
     keys_[source][keycode] = down;
-    bool ctrl = false, alt = false, shift = false;
+    if (!down || !unlock_shortcut_) return;
+    const auto key = vkCodeToX11KeySym.find(unlock_shortcut_ & shortcuts::kKeyMask);
+    if (key == vkCodeToX11KeySym.end() || XKeysymToKeycode(display_, key->second) != keycode)
+      return;
+    bool ctrl = false, alt = false, shift = false, meta = false;
     for (const auto& [id, keys] : keys_) {
       for (int code = 0; code < 256; ++code) {
         if (!keys[code]) continue;
@@ -664,10 +670,10 @@ class NativePrivacy {
         ctrl |= symbol == XK_Control_L || symbol == XK_Control_R;
         alt |= symbol == XK_Alt_L || symbol == XK_Alt_R;
         shift |= symbol == XK_Shift_L || symbol == XK_Shift_R;
+        meta |= symbol == XK_Super_L || symbol == XK_Super_R;
       }
     }
-    if (allow_local_unlock_ && down && ctrl && alt && shift &&
-        XkbKeycodeToKeysym(display_, keycode, 0, 0) == XK_F12) {
+    if (shortcuts::Modifiers(ctrl, alt, shift, meta) == (unlock_shortcut_ & ~shortcuts::kKeyMask)) {
       reply_.emergency = true;
       Recover();
     }
@@ -755,7 +761,7 @@ class NativePrivacy {
   std::vector<Window> hidden_roots_;
   std::map<int, std::array<bool, 256>> keys_;
   LinuxPrivacyReply reply_;
-  bool allow_local_unlock_ = true;
+  int unlock_shortcut_ = 0;
   Clock::time_point checked_{};
 };
 }  // namespace
@@ -785,16 +791,17 @@ int RunLinuxPrivacyGuard() {
     poll(fds, 2, privacy.Reply().active ? 25 : 250);
     if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) break;
     for (int i = 0; i < 64; ++i) {
-      LinuxPrivacyCommand command;
-      const auto bytes = recv(socket, &command, sizeof(command), 0);
+      LinuxPrivacyRequest request{};
+      const auto bytes = recv(socket, &request, sizeof(request), 0);
       if (bytes < 0 &&
           (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
         break;
-      if (bytes != sizeof(command)) {
+      if (bytes != sizeof(request)) {
         connected = false;
         break;
       }
       heartbeat = Clock::now();
+      const auto command = request.command;
       switch (command) {
         case LinuxPrivacyCommand::query:
         case LinuxPrivacyCommand::query_display_off:
@@ -813,11 +820,8 @@ int RunLinuxPrivacyGuard() {
         case LinuxPrivacyCommand::recover:
           privacy.Recover();
           break;
-        case LinuxPrivacyCommand::allow_local_unlock:
-          privacy.SetLocalUnlockAllowed(true);
-          break;
-        case LinuxPrivacyCommand::forbid_local_unlock:
-          privacy.SetLocalUnlockAllowed(false);
+        case LinuxPrivacyCommand::set_unlock_shortcut:
+          privacy.SetUnlockShortcut(request.unlock_shortcut);
           break;
         case LinuxPrivacyCommand::heartbeat:
           break;

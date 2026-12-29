@@ -63,7 +63,7 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
     private float fixedTipX, fixedTipY;
     private boolean landscapeAtFit;
     private boolean nativeTouchMovedPointer;
-    private float virtualX = Float.NaN, virtualY, barMaxX, barMaxY;
+    private float virtualX = Float.NaN, virtualY, barMinX, barMinY, barMaxX, barMaxY;
     private float manualBarX = Float.NaN, manualBarY = Float.NaN;
 
     private final Handler gestureHandler = new Handler(Looper.getMainLooper());
@@ -123,6 +123,7 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
     private final SynthesizedMouseWheel synthesizedWheel;
     private boolean synthesizedWheelInside;
     private boolean gameMode, nativeTouch;
+    private boolean autoCaptureDesktopMouse;
     private boolean captureOnMove = true, mouseCaptureRequested, desktopCaptureHintShown;
     private float gameDeltaX, gameDeltaY;
     // Android can ignore a request without delivering a capture change.
@@ -150,11 +151,18 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
     private final java.util.Set<Integer> contacts = new java.util.HashSet<>();
 
     void positionMouseBar(VirtualMouseBar bar, float maxX, float maxY) {
+        positionMouseBar(bar, 0, 0, maxX, maxY);
+    }
+
+    void positionMouseBar(VirtualMouseBar bar, float minX, float minY, float maxX, float maxY) {
         if (bar == null && virtualMouse == null) return;
         boolean visibilityChanged = bar != virtualMouse;
-        maxX = Math.max(0, maxX);
-        maxY = Math.max(0, maxY);
-        if (visibilityChanged || maxX != barMaxX || maxY != barMaxY) twoFingerTap.cancel();
+        maxX = Math.max(minX, maxX);
+        maxY = Math.max(minY, maxY);
+        if (visibilityChanged || minX != barMinX || minY != barMinY || maxX != barMaxX || maxY != barMaxY)
+            twoFingerTap.cancel();
+        barMinX = minX;
+        barMinY = minY;
         virtualMouse = bar;
         if (visibilityChanged) refreshCursorVisibility();
         if (bar != null) bar.setPinned(mouseBarMode == Mode.PINNED);
@@ -516,11 +524,36 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
         return new Rect((width-w)/2,(height-h)/2,(width+w)/2,(height+h)/2);
     }
     void capturePreview(java.util.function.Consumer<Bitmap> completion){
+        copyVideo(previewCrop(frameWidth,frameHeight), RemotePreviewStore.WIDTH, RemotePreviewStore.HEIGHT, completion);
+    }
+    void checkResizeFrame(RemoteDisplayResolutions.Request request, java.util.function.Consumer<Boolean> completion) {
+        RemoteDisplayResolutions.Mode target = request.mode;
+        // Adaptive encoding can scale the image and round each dimension to an even size.
+        if (frameDisplay != request.displayId || Math.abs((long) frameWidth * target.height -
+                (long) frameHeight * target.width) > 2L * Math.max(target.width, target.height)) {
+            completion.accept(false);
+            return;
+        }
+        copyVideo(null, 24, 16, image -> {
+            if (image == null) { completion.accept(false); return; }
+            int[] pixels = new int[24 * 16];
+            image.getPixels(pixels, 0, 24, 0, 0, 24, 16);
+            image.recycle();
+            for (int pixel : pixels) {
+                if (Color.red(pixel) > 8 || Color.green(pixel) > 8 || Color.blue(pixel) > 8) {
+                    completion.accept(true);
+                    return;
+                }
+            }
+            completion.accept(false);
+        });
+    }
+    private void copyVideo(Rect crop, int width, int height, java.util.function.Consumer<Bitmap> completion) {
         // Copy only the decoded-video Surface, excluding cursor, controls, keyboard and black margins.
         if(!isAttachedToWindow()||!video.getHolder().getSurface().isValid()){completion.accept(null);return;}
-        Bitmap image=Bitmap.createBitmap(RemotePreviewStore.WIDTH,RemotePreviewStore.HEIGHT,Bitmap.Config.ARGB_8888);
+        Bitmap image=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
         try{
-            PixelCopy.request(video.getHolder().getSurface(),previewCrop(frameWidth,frameHeight),image,result->{
+            PixelCopy.request(video.getHolder().getSurface(),crop,image,result->{
                 if(result==PixelCopy.SUCCESS)completion.accept(image);else{image.recycle();completion.accept(null);}
             },new Handler(Looper.getMainLooper()));
         }catch(IllegalArgumentException error){image.recycle();completion.accept(null);}
@@ -550,10 +583,10 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
             float density = getResources().getDisplayMetrics().density;
             if (mouseBarMode == Mode.PINNED) {
                 float inset = VirtualMouseBar.PINNED_HOTSPOT_INSET_DP * density;
-                float barX = Math.max(0, Math.min(barMaxX, active.fittedRight() - Math.min(inset, active.baseWidth() / 2f) - inset));
+                float barX = Math.max(barMinX, Math.min(barMaxX, active.fittedRight() - Math.min(inset, active.baseWidth() / 2f) - inset));
                 float lift = virtualMouse.pointerLift;
                 float fittedTipY = active.fittedBottom() - Math.min(lift, active.baseHeight() / 2f);
-                float barY = Math.max(0, Math.min(Math.min(maxY, getHeight() * .8f - virtualMouse.getLayoutParams().height), fittedTipY + lift));
+                float barY = Math.max(barMinY, Math.min(Math.min(maxY, getHeight() * .8f - virtualMouse.getLayoutParams().height), fittedTipY + lift));
                 fixedTipX = barX + inset;
                 fixedTipY = Math.max(0, barY - lift);
                 virtualX = active.normalizedX(fixedTipX);
@@ -571,8 +604,8 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
                     float lift = virtualMouse.pointerLift;
                     float projectedX = active.left() + virtualX * active.width();
                     float projectedY = active.top() + virtualY * active.height();
-                    float tipX = Math.max(inset, Math.min(barMaxX + inset, projectedX));
-                    float tipY = Math.max(1, Math.min(maxY - lift, Math.max(inset, projectedY)));
+                    float tipX = Math.max(barMinX + inset, Math.min(barMaxX + inset, projectedX));
+                    float tipY = Math.max(Math.max(1, barMinY - lift), Math.min(maxY - lift, Math.max(inset, projectedY)));
                     // Only the excess motion pans the desktop. Keep the original remote target.
                     active.panDesktop(tipX - projectedX, tipY - projectedY, tipX, tipY);
                     virtualMouse.setTranslationX(tipX - inset);
@@ -604,8 +637,8 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
     private void layoutMouseBarButtons(float maxY) {
         float barX = Float.isNaN(manualBarX) ? barMaxX : manualBarX;
         float barY = Float.isNaN(manualBarY) ? maxY : manualBarY;
-        virtualMouse.setTranslationX(Math.max(0, Math.min(barMaxX, barX)));
-        virtualMouse.setTranslationY(Math.max(0, Math.min(maxY, barY)));
+        virtualMouse.setTranslationX(Math.max(barMinX, Math.min(barMaxX, barX)));
+        virtualMouse.setTranslationY(Math.max(barMinY, Math.min(maxY, barY)));
     }
     void setInvertWheel(boolean value) { invertWheel = value; }
     private int applyWheelInversion(int steps) { return invertWheel ? -steps : steps; }
@@ -650,6 +683,7 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
         }
         cursor.invalidate();
     }
+    void setAutoCaptureDesktopMouse(boolean enabled) { autoCaptureDesktopMouse = enabled; }
     void setImmersiveSession(boolean enabled) {
         immersiveSession = enabled;
         if (!enabled && !gameMode && mouseCaptureRequested) releaseMouse();
@@ -1195,12 +1229,13 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
         }
         if (inside && (action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_HOVER_MOVE ||
                 action == MotionEvent.ACTION_DOWN)) {
+            // Capture bypasses Android's pointer speed and acceleration. Keep the
+            // shortcut available even when automatic desktop capture is off.
             physicalMouse = isPhysicalMouse(event);
-            // A click after an explicit release still goes to its target. Re-arm on the next hover.
-            if (action == MotionEvent.ACTION_DOWN) {
-                if (physicalMouse) captureOnMove = true;
-            } else if (physicalMouse && captureOnMove && !mouseCaptureRequested && event.getButtonState() == 0) {
-                toggleMouseCapture();
+            if (physicalMouse && autoCaptureDesktopMouse && !mouseCaptureRequested) {
+                // Send the click normally before recapturing on the next hover.
+                if (action == MotionEvent.ACTION_DOWN) captureOnMove = true;
+                else if (captureOnMove && event.getButtonState() == 0) toggleMouseCapture();
             }
         }
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_BUTTON_PRESS ||

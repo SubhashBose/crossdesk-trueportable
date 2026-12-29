@@ -25,8 +25,12 @@ enum class LinuxPrivacyCommand : uint8_t {
   enable_display_off_blocking,
   recover,
   heartbeat,
-  allow_local_unlock,
-  forbid_local_unlock,
+  set_unlock_shortcut,
+};
+
+struct LinuxPrivacyRequest {
+  LinuxPrivacyCommand command;
+  int unlock_shortcut;
 };
 
 struct LinuxPrivacyReply {

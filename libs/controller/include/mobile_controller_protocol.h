@@ -10,6 +10,7 @@
 #include <minirtc.h>
 #include <nlohmann/json.hpp>
 #include <remote_action.h>
+#include "mobile_display_resolution.h"
 #include <cstring>
 #include <cmath>
 
@@ -28,8 +29,8 @@ inline std::string SecureAttentionMessage() {
   return action.to_json();
 }
 // A position-free pointer packet. (dx, dy) are host display pixels and only
-// travel with MouseFlag::move. Returns empty for values the host would reject.
-inline std::string RelativeMouseMessage(int flag, float dx, float dy, int wheel) {
+// travel with MouseFlag::move. Returns an invalid action for values the host would reject.
+inline RemoteAction RelativeMouseAction(int flag, float dx, float dy, int wheel) {
   if (flag < 0 || flag > static_cast<int>(MouseFlag::wheel_horizontal) ||
       !std::isfinite(dx) || !std::isfinite(dy)) return {};
   RemoteAction action{};
@@ -40,7 +41,7 @@ inline std::string RelativeMouseMessage(int flag, float dx, float dy, int wheel)
     action.m.dx = dx;
     action.m.dy = dy;
   }
-  return action.to_json();
+  return action;
 }
 inline std::string VideoSettingsMessage(int quality, int frame_rate, int preference,
                                         uint32_t request_id) {
@@ -55,13 +56,6 @@ inline std::string DisconnectLockMessage(uint32_t request_id) {
   RemoteAction action{};
   action.type = disconnect_lock_request;
   action.lock_request_id = request_id;
-  return action.to_json();
-}
-inline std::string DisplayResolutionMessage(int display_id, const std::string& display_key,
-                                            int width, int height, uint32_t request_id) {
-  RemoteAction action{};
-  action.type = display_resolution;
-  action.resolution_change = {display_id, display_key, {width, height}, request_id, false};
   return action.to_json();
 }
 

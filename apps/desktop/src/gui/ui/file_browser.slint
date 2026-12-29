@@ -4,7 +4,7 @@ import { WorkbenchStyle, WorkbenchButton, WorkbenchCard } from "workbench_contro
 import { FlatSurface, UiSurface, SurfaceSeparator } from "ui_surface.slint";
 import { UiRadius } from "ui_radius.slint";
 import { RoundedLineEdit } from "rounded_line_edit.slint";
-import { FontAwesomeIcons, ControlStyle, ImGuiFontStyle, ButtonStyle } from "common.slint";
+import { FontAwesomeIcons, ControlStyle, DialogSurface, ImGuiFontStyle, ButtonStyle } from "common.slint";
 
 export struct BrowserEntry {
     name: string, path: string, directory: bool, selected: bool,
@@ -15,8 +15,9 @@ export struct BrowserTreeEntry {
 }
 export struct BrowserTask {
     id: int, name: string, size: string, detail: string, status: string,
+    speed: string, remaining-time: string, waiting: string,
     progress: float, active: bool, failed: bool, can-cancel: bool, receiving: bool,
-    group: bool, expanded: bool, child: bool,
+    group: bool, expanded: bool, child: bool, queued: bool,
 }
 
 component BrowserButton inherits WorkbenchButton {
@@ -165,6 +166,9 @@ component BrowserSortHeader inherits FlatSurface {
 
 component BrowserPane inherits WorkbenchCard {
     in property <bool> chinese;
+    in property <bool> folder-picker;
+    private property <string> browse-text: root.folder-picker ? (root.chinese ? "选择文件夹" : "Choose folder")
+        : (root.chinese ? "磁盘" : "Drives");
     in property <bool> waiting;
     in property <string> retry-text;
     in property <string> retry-path;
@@ -412,6 +416,14 @@ component BrowserPane inherits WorkbenchCard {
                     alignment: center;
                     BrowserButton { width: 112px; height: 28px; text-size: ImGuiFontStyle.base; text: root.chinese ? "清空筛选" : "Clear filter"; clicked => { root.filter-text = ""; root.filter(""); } }
                 }
+                if root.folder-picker && root.filter-text == "": HorizontalLayout {
+                    alignment: center;
+                    BrowserButton {
+                        width: max(112px, self.content-width); height: 28px; text: root.browse-text;
+                        enabled: root.enabled && !root.dragging;
+                        clicked => { root.navigate("@roots"); }
+                    }
+                }
             }
             if root.error != "" && !root.busy: Rectangle {
                 width: parent.width; height: parent.height; background: WorkbenchStyle.surface;
@@ -426,6 +438,11 @@ component BrowserPane inherits WorkbenchCard {
                             width: max(128px, self.content-width); height: 28px; text-size: ImGuiFontStyle.base;
                             text: root.retry-text != "" ? root.retry-text : root.chinese ? "打开主目录" : "Open home folder";
                             clicked => { root.navigate(root.retry-text != "" ? root.retry-path : ""); }
+                        }
+                        if root.folder-picker: BrowserButton {
+                            width: max(112px, self.content-width); height: 28px; text: root.browse-text;
+                            enabled: root.enabled && !root.dragging;
+                            clicked => { root.navigate("@roots"); }
                         }
                     }
                 }
@@ -469,7 +486,7 @@ component BrowserPane inherits WorkbenchCard {
                 HorizontalLayout {
                     height: 28px; spacing: 8px;
                     BrowserButton { text: root.chinese ? "主目录" : "Home"; quiet: true; height: 28px; clicked => { root.navigate(""); directory-popup.close(); } }
-                    BrowserButton { text: root.chinese ? "磁盘" : "Drives"; quiet: true; height: 28px; clicked => { root.navigate("@roots"); directory-popup.close(); } }
+                    BrowserButton { text: root.browse-text; quiet: true; height: 28px; clicked => { directory-popup.close(); root.navigate("@roots"); } }
                 }
                 tree-list := Rectangle {
                     out property <length> content-gutter: 18px;
@@ -521,10 +538,22 @@ export component FileBrowserWindow inherits Window {
     in property <string> send-remote-text: root.chinese ? "发送到远端" : "Send to remote";
     in property <string> clear-completed-text: root.chinese ? "清除已完成" : "Clear completed";
     in property <string> open-directory-text: root.chinese ? "打开目录" : "Open folder";
+    in property <string> close-title;
+    in property <string> close-warning;
+    in property <string> dont-ask-again-text;
+    in property <string> cancel-text;
+    in property <string> disconnect-text;
+    in-out property <bool> close-prompt-open;
+    callback confirm-close(bool);
+    function dismiss-close-prompt() {
+        root.close-prompt-open = false;
+        focus.focus();
+    }
     in property <bool> connected: true;
     in property <string> peer-name;
     in property <string> local-role;
     in property <string> remote-role;
+    in property <bool> local-folder-picker;
     in-out property <string> local-path;
     in-out property <string> remote-path;
     in property <string> local-current-path;
@@ -632,6 +661,7 @@ export component FileBrowserWindow inherits Window {
         content-width: max(self.visible-width, 760px);
         content-height: max(self.visible-height, 500px);
     focus := FocusScope {
+        enabled: !root.close-prompt-open;
         focus-on-click: true;
         x: 0px; y: 0px; width: page.content-width; height: page.content-height;
         key-pressed(event) => {
@@ -661,7 +691,9 @@ export component FileBrowserWindow inherits Window {
             HorizontalLayout {
                 vertical-stretch: 1; spacing: 12px;
                 local-pane := BrowserPane {
+                    folder-picker: root.local-folder-picker;
                     width: (parent.width - 12px) / 2;
+                    enabled: !root.close-prompt-open;
                     horizontal-stretch: 1; chinese: root.chinese; heading: root.chinese ? "本机" : "Local"; subtitle: root.local-role;
                     path <=> root.local-path; status: root.local-status; error: root.local-error; busy: root.local-busy;
                     open-directory-text: root.open-directory-text;
@@ -688,7 +720,7 @@ export component FileBrowserWindow inherits Window {
                     width: (parent.width - 12px) / 2;
                     horizontal-stretch: 1; chinese: root.chinese; heading: root.chinese ? "远端" : "Remote"; subtitle: root.remote-role;
                     waiting: root.waiting-for-controller;
-                    enabled: root.connected && !root.waiting-for-controller;
+                    enabled: root.connected && !root.waiting-for-controller && !root.close-prompt-open;
                     retry-text: root.remote-timeout ? root.retry-text : "";
                     retry-path: root.retry-path;
                     path <=> root.remote-path; status: root.remote-status; error: root.remote-error; busy: root.remote-busy;
@@ -859,34 +891,68 @@ export component FileBrowserWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: 12px;
                                         padding-left: task.child ? 32px : 0px;
-                                        if task.group: BrowserButton {
-                                            width: 26px; height: 26px; quiet: true;
-                                            text: task.expanded ? "▾" : "▸";
-                                            accessible-label: task.name;
-                                            clicked => { root.toggle-task(task.id); }
-                                        }
                                         Text { width: 18px; text: task.receiving ? "↓" : "↑"; color: WorkbenchStyle.accent; font-size: 16px; vertical-alignment: center; }
                                         VerticalLayout {
                                             padding-top: 5px; padding-bottom: 5px; spacing: 3px; alignment: center; horizontal-stretch: 1;
-                                            Rectangle {
-                                                height: 16px;
-                                                task-name := Text {
-                                                    x: 0px;
-                                                    width: min(self.preferred-width, max(0px, parent.width - task-size.preferred-width - 8px));
-                                                    height: parent.height; text: task.name; color: WorkbenchStyle.text;
+                                            HorizontalLayout {
+                                                height: 18px; spacing: 8px; alignment: start;
+                                                Text {
+                                                    text: task.name; color: WorkbenchStyle.text;
                                                     font-size: ImGuiFontStyle.base; overflow: elide; vertical-alignment: center;
                                                 }
-                                                task-size := Text {
-                                                    x: task-name.width + 8px; width: self.preferred-width; height: parent.height;
+                                                Text {
                                                     text: task.size; color: WorkbenchStyle.muted;
                                                     font-size: ImGuiFontStyle.body; vertical-alignment: center;
+                                                }
+                                                if task.waiting != "": FlatSurface {
+                                                    width: waiting-label.preferred-width + 12px;
+                                                    border-radius: 4px; background: UiTheme.accent-fill(#edf2fc);
+                                                    waiting-label := Text {
+                                                        text: task.waiting; color: UiTheme.accent-text(#2458ab);
+                                                        font-size: ImGuiFontStyle.body; font-weight: 600;
+                                                        horizontal-alignment: center; vertical-alignment: center;
+                                                    }
                                                 }
                                             }
                                             if task.detail != "": Text { text: task.detail; color: task.failed ? UiSurface.error : WorkbenchStyle.muted; font-size: ImGuiFontStyle.body; overflow: elide; }
                                         }
-                                        Rectangle { width: root.width < 820px ? 80px : 110px; Rectangle { x: 0px; y: (parent.height - 4px) / 2; width: parent.width; height: 4px; background: WorkbenchStyle.separator; border-radius: 2px; Rectangle { x: 0px; y: 0px; width: parent.width * task.progress; height: 4px; border-radius: 2px; background: task.failed ? UiSurface.error : WorkbenchStyle.accent; } } }
-                                        Text { width: root.width < 820px ? 92px : 110px; text: task.status; color: task.failed ? UiSurface.error : WorkbenchStyle.muted; font-size: ImGuiFontStyle.body; vertical-alignment: center; horizontal-alignment: right; }
-                                        Rectangle { width: 56px; if task.can-cancel: BrowserButton { y: (parent.height - self.height) / 2; width: 56px; height: 26px; text: root.chinese ? "取消" : "Cancel"; text-size: ImGuiFontStyle.body; quiet: true; clicked => { root.cancel-task(task.id); } } }
+                                        VerticalLayout {
+                                            width: root.width < 820px ? 184px : 232px;
+                                            spacing: 3px; alignment: center;
+                                            HorizontalLayout {
+                                                height: 16px; spacing: 12px;
+                                                Rectangle {
+                                                    horizontal-stretch: 1;
+                                                    if !task.queued: Rectangle {
+                                                        x: 0px; y: (parent.height - 4px) / 2;
+                                                        width: parent.width; height: 4px; background: WorkbenchStyle.separator; border-radius: 2px;
+                                                        Rectangle { x: 0px; y: 0px; width: parent.width * task.progress; height: 4px; border-radius: 2px; background: task.failed ? UiSurface.error : WorkbenchStyle.accent; }
+                                                    }
+                                                }
+                                                Text { width: root.width < 820px ? 92px : 110px; text: task.status; color: task.failed ? UiSurface.error : task.queued ? UiTheme.accent-text(#2458ab) : WorkbenchStyle.muted; font-size: ImGuiFontStyle.body; vertical-alignment: center; horizontal-alignment: right; }
+                                            }
+                                            if task.speed != "": HorizontalLayout {
+                                                height: 16px; spacing: 6px;
+                                                Text { text: task.speed; color: WorkbenchStyle.muted; font-size: ImGuiFontStyle.body; vertical-alignment: center; }
+                                                Text { text: task.remaining-time; color: WorkbenchStyle.muted; font-size: ImGuiFontStyle.body; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
+                                            }
+                                        }
+                                        Rectangle {
+                                            width: root.chinese ? 64px : 80px;
+                                            if task.group: BrowserButton {
+                                                y: (parent.height - self.height) / 2; width: parent.width; height: 26px;
+                                                icon: task.expanded ? FontAwesomeIcons.angle-up : FontAwesomeIcons.angle-down;
+                                                icon-size: 12px; label-padding: 4px; quiet: true;
+                                                text: task.expanded ? (root.chinese ? "收起" : "Collapse") : (root.chinese ? "展开" : "Expand");
+                                                text-size: ImGuiFontStyle.body; accessible-label: self.text + " " + task.name;
+                                                clicked => { root.toggle-task(task.id); }
+                                            }
+                                            if task.can-cancel: BrowserButton {
+                                                y: (parent.height - self.height) / 2; width: parent.width; height: 26px;
+                                                text: root.cancel-text; text-size: ImGuiFontStyle.body; quiet: true;
+                                                clicked => { root.cancel-task(task.id); }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -896,6 +962,81 @@ export component FileBrowserWindow inherits Window {
             }
         }
     }
+    }
+    if root.close-prompt-open: Rectangle {
+        z: 110;
+        background: UiTheme.scrim(#14233b66);
+        FocusScope {
+            width: parent.width; height: parent.height;
+            focus-on-click: false;
+            TouchArea {
+                clicked => { cancel.focus(); }
+                scroll-event(event) => { accept }
+            }
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.dismiss-close-prompt();
+                    return accept;
+                }
+                if event.text == Key.Tab {
+                    if cancel.has-focus {
+                        if event.modifiers.shift { skip.focus(); } else { disconnect.focus(); }
+                    } else if disconnect.has-focus {
+                        if event.modifiers.shift { cancel.focus(); } else { skip.focus(); }
+                    } else {
+                        if event.modifiers.shift { disconnect.focus(); } else { cancel.focus(); }
+                    }
+                    return accept;
+                }
+                return reject;
+            }
+            Timer {
+                interval: 1ms; running: true;
+                triggered => { self.running = false; cancel.focus(); }
+            }
+            DialogSurface {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: min(420px, parent.width - 40px);
+                height: content.preferred-height;
+                outline-color: UiSurface.edge;
+                content := VerticalLayout {
+                    padding: 24px; spacing: 16px;
+                    Text {
+                        text: root.close-title; color: WorkbenchStyle.text;
+                        font-size: 18px; font-weight: 600; wrap: word-wrap;
+                    }
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: root.peer-name; color: WorkbenchStyle.text;
+                            font-size: 14px; font-weight: 600; overflow: elide;
+                        }
+                        Text {
+                            text: root.close-warning; color: WorkbenchStyle.muted-text;
+                            font-size: 13px; wrap: word-wrap;
+                        }
+                    }
+                    skip := BrowserCheckBox {
+                        width: parent.width; show-label: true;
+                        label: root.dont-ask-again-text;
+                        toggled => { self.checked = !self.checked; }
+                    }
+                    HorizontalLayout {
+                        alignment: end; spacing: 8px;
+                        cancel := BrowserButton {
+                            text: root.cancel-text;
+                            clicked => { root.dismiss-close-prompt(); }
+                        }
+                        disconnect := BrowserButton {
+                            text: root.disconnect-text; destructive: true;
+                            width: max(112px, self.content-width);
+                            clicked => { root.confirm-close(skip.checked); }
+                        }
+                    }
+                }
+            }
+        }
     }
     // Visual only: pointer capture and drop validation stay with the source row.
     if root.drag-active: FlatSurface {

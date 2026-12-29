@@ -113,7 +113,8 @@ void GuiRuntime::SyncPrivacyScreenSettings() {
   const auto mode = config_center_->GetPrivacyScreenMode();
   privacy_.SetText({localization::privacy_screen_unlock_hint[language],
                     localization::privacy_screen_locked_hint[language],
-                    config_center_->IsPrivacyLocalUnlockAllowed(),
+                    config_center_->IsPrivacyLocalUnlockAllowed()
+                        ? config_center_->LocalShortcuts()[shortcuts::PrivacyUnlock] : 0,
                     mode == PrivacyScreenMode::black,
                     mode == PrivacyScreenMode::display_off});
 }

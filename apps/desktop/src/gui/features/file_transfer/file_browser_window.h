@@ -11,6 +11,7 @@
 #include "config_center/theme_preference.h"
 #include "crossdesk_ui.h"
 #include "features/file_transfer/file_transfer_manager.h"
+#include <functional>
 #include <optional>
 #include <set>
 
@@ -22,11 +23,14 @@ class FileBrowserWindow {
                     bool controller, int language);
   void Show(bool expand_tasks = false);
   void SetPeerName(const std::string& name);
+  void SetStandaloneCloseHandler(std::function<bool()> should_confirm,
+                                 std::function<void(bool)> disconnect);
   void SetTheme(ThemePreference preference);
   void UpdateActionLabels(int language);
   // False means this connection ended; the UI owner should discard the window.
   bool Tick();
   bool Visible() const { return window_->window().is_visible(); }
+  bool Open() const { return show_pending_ || Visible(); }
   bool PresentsTransfers() const { return Visible() && !window_->window().is_minimized(); }
   bool PresentsResult(uint32_t id, FileTransferManager::FileTransferState::FileTransferStatus status) const;
 
@@ -52,7 +56,8 @@ class FileBrowserWindow {
     std::shared_ptr<slint::VectorModel<ui::BrowserTreeEntry>> tree =
         std::make_shared<slint::VectorModel<ui::BrowserTreeEntry>>();
   };
-  struct Request { bool remote, tree; std::string path; };
+  enum class Navigation { Open, ExpandTree, PickedFolder };
+  struct Request { bool remote, tree; std::string path; bool picked_folder; };
   struct DragPayload {
     std::weak_ptr<int> owner;
     uint64_t epoch = 0;
@@ -61,9 +66,10 @@ class FileBrowserWindow {
     std::string source_directory, target_directory;
     std::shared_ptr<const std::vector<std::string>> paths;
   };
-  void Navigate(bool remote, const std::string& path, bool tree = false);
+  void Navigate(bool remote, const std::string& path, Navigation action = Navigation::Open);
   void OpenDirectory(bool remote, const std::string& path);
   void ShowWhenReady();
+  void Close(bool dont_ask_again);
   void UpdatePane(bool remote);
   void SortEntries(Pane& pane);
   void UpdateTree(bool remote);
@@ -90,10 +96,15 @@ class FileBrowserWindow {
   int language_;
   bool disconnected_ = false;
   bool show_pending_ = false;
+  std::function<bool()> should_confirm_close_;
+  std::function<void(bool)> disconnect_;
   window_work_area::WindowFit fit_;
   slint::ComponentHandle<ui::FileBrowserWindow> window_ = ui::FileBrowserWindow::create();
   Pane panes_[2];
-  std::shared_ptr<int> drag_owner_ = std::make_shared<int>(0);
+#ifdef __OHOS__
+  std::set<std::string> picked_folders_;
+#endif
+  std::shared_ptr<int> window_owner_ = std::make_shared<int>(0);
   std::shared_ptr<const std::vector<std::string>> drag_selection_[2];
   uint64_t drag_epoch_ = 0;
   std::map<uint32_t, Request> requests_;

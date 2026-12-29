@@ -62,6 +62,7 @@ final class NativeSession implements AutoCloseable {
     final ClipboardSync clipboardSync;
     private final SecretStore secrets;
     private final RemoteResolutionStore resolutionStore;
+    private byte[] fixedDisplayResolutions;
     static final String PROXY_PREFERENCE = "signalingProxy";
     final String signalingProxy;
     static final String SESSION_PROXY_PREFERENCE = "proxyRemoteSession";
@@ -325,8 +326,9 @@ final class NativeSession implements AutoCloseable {
     int cursorDisplay = -1;
     int frameDisplay = -1;
     int selectedDisplay;
-    boolean displayFixed;
+    boolean displayFixed, displayUpdates;
     private long captureEpoch = -1;
+    private boolean vddUnavailable;
     float cursorX, cursorY;
     private int touchDisplay;
     final RemotePrivacyScreen privacyScreen = new RemotePrivacyScreen();
@@ -371,6 +373,14 @@ final class NativeSession implements AutoCloseable {
         }, delaySeconds, TimeUnit.SECONDS);
     }
     private volatile AudioPlayer audio;
+    private volatile boolean muted;
+
+    boolean isMuted() { return muted; }
+
+    void setMuted(boolean value) {
+        muted = value;
+        if (connected) control(2, value ? 0 : 1);
+    }
     private final SessionDocuments documents;
     private boolean supportsFileBrowser;
     String remoteDirectory = "";
@@ -569,10 +579,10 @@ final class NativeSession implements AutoCloseable {
                         if (connected) return; // Repeated transport readiness is the same desktop session.
                         verifiedKey = detail;
                         connected = true; main.removeCallbacks(timeout);
-                        nReady(handle,BuildConfig.VERSION_NAME,resolutionStore.load(host,port,remote).toString().getBytes(StandardCharsets.UTF_8));
+                        nReady(handle,BuildConfig.VERSION_NAME,viewOnly ? null : fixedDisplayResolutions);
                         scheduleFirstFrameRetry(1);
-                        audio = new AudioPlayer();
-                        nControl(handle, 2, 1, false);
+                        audio = new AudioPlayer(!muted);
+                        nControl(handle, 2, audio.isEnabled() ? 1 : 0, false);
                         pumpFiles();
                         ui(() -> { listener.connected(); if (!closed) statisticsTick.run(); });
                     } else if (status == 0 || status == 2) ui(() -> listener.status(L10n.tr("正在建立安全连接…")));
@@ -636,6 +646,10 @@ final class NativeSession implements AutoCloseable {
                     ui(() -> {
                         if (info != null) {
                             updateCapture(info);
+                            boolean unavailable = info.optBoolean("vdd_unavailable");
+                            if (unavailable && !vddUnavailable)
+                                listener.controlFeedback(L10n.tr("被控端无法启用虚拟显示驱动（VDD），分辨率可能受限。"));
+                            vddUnavailable = unavailable;
                             Object policy = info.opt("lock_on_disconnect");
                             lockOnDisconnect = policy instanceof Boolean ? (Boolean)policy : null;
                             otherControllersConnected = info.optBoolean("other_controllers_connected");
@@ -714,6 +728,7 @@ final class NativeSession implements AutoCloseable {
         AudioPlayer player = audio;
         if (!closed && player != null) player.offer(pcm);
     }
+    long submittedFrameId() { return networkStatistics.lastFrameId(); }
     @SuppressWarnings("unused") private void onNativeVideoFrame(long id,double latency,int width,int height){
         if(!closed)networkStatistics.frame(id,latency,width,height,RemoteNetworkStatistics.now());
     }
@@ -721,11 +736,29 @@ final class NativeSession implements AutoCloseable {
         if(!settings.valid()||requestId<0||requestId>0xffffffffL)return;
         execute(()->{if(connected&&!nVideoSettings(handle,settings.quality,settings.frameRate,settings.preference,requestId))ui(()->listener.data(settings.status(requestId,false)));});
     }
-    void displayResolution(RemoteDisplayResolutions.Request request){
-        execute(()->{if(viewOnly||!connected||!nDisplayResolution(handle,request.displayId,request.displayKey,request.mode.width,request.mode.height,request.id))ui(()->listener.displayResolutionFailed(request.id));});
+    void loadDisplayResolutions(RemoteDisplayResolutions resolutions) {
+        fixedDisplayResolutions = resolutionStore.fixed(host,port,remote,resolutions.following)
+                .toString().getBytes(StandardCharsets.UTF_8);
     }
-    void rememberDisplayResolution(RemoteDisplayResolutions.Display display){
-        if(!closed&&connected)resolutionStore.remember(host,port,remote,display);
+    void displayResolution(RemoteDisplayResolutions.Request request){
+        execute(() -> {
+            if (viewOnly || !connected || !nDisplayResolution(handle, request.displayId, request.displayKey,
+                    request.mode == null ? 0 : request.mode.width, request.mode == null ? 0 : request.mode.height,
+                    request.id, request.virtualFollow, request.viewportScale, request.scalePercent))
+                ui(() -> listener.displayResolutionFailed(request.id));
+        });
+    }
+    int savedDisplayScale(RemoteDisplayResolutions.Display display) {
+        return resolutionStore.scale(host, port, remote, display);
+    }
+    void receiveDisplayResolutions(RemoteDisplayResolutions resolutions, JSONObject message) {
+        RemoteDisplayResolutions.Display confirmed = resolutions.receive(message, display -> {
+            if (!closed && connected) resolutionStore.rememberScale(host, port, remote, display);
+        });
+        if (confirmed != null) rememberDisplayResolution(confirmed, false);
+    }
+    void rememberDisplayResolution(RemoteDisplayResolutions.Display display,boolean follow){
+        if(!closed&&connected)resolutionStore.remember(host,port,remote,display,follow);
     }
     void announcementRequest(JSONObject request,String requestId){
         byte[] bytes=request.toString().getBytes(StandardCharsets.UTF_8);
@@ -839,8 +872,9 @@ final class NativeSession implements AutoCloseable {
         int fixed = info.optInt("fixed_display", -1);
         displayFixed = fixed >= 0 && fixed < count;
         int actual = displayFixed ? fixed : info.optInt("active_display", -1);
-        long epoch = info.optLong("capture_epoch", -1);
-        if (actual >= 0 && actual < count &&
+        long epoch = info.optLong("view_epoch", info.optLong("capture_epoch", -1));
+        displayUpdates = info.has("display_revision");
+        if ((actual >= 0 || displayUpdates) && actual < count &&
                 (actual != selectedDisplay || (captureEpoch >= 0 && epoch != captureEpoch)))
             control(4, actual, true);
         captureEpoch = epoch;
@@ -850,7 +884,8 @@ final class NativeSession implements AutoCloseable {
         control(type, value, false);
     }
     private void control(int type, int value, boolean follow) {
-        if (type == 4) {
+        final boolean changeDisplay = type == 4 && (follow || !displayUpdates);
+        if (changeDisplay) {
             selectedDisplay = value;
             frameDisplay = -1;
         }
@@ -859,9 +894,9 @@ final class NativeSession implements AutoCloseable {
         execute(() -> {
             if (!connected) return;
             nControl(handle, type, value, follow);
-            if (type == 4) {
+            if (changeDisplay) {
                 touchDisplay = value;
-                scheduleFirstFrameRetry(1);
+                if (value >= 0) scheduleFirstFrameRetry(1);
                 networkStatistics.resetVideo();
             }
         });
@@ -962,7 +997,9 @@ final class NativeSession implements AutoCloseable {
     private static native int nTickMicrophone(long handle);
     private static native void nControl(long handle, int type, int value, boolean follow);
     private static native boolean nDisconnectLock(long handle, long requestId);
-    private static native boolean nDisplayResolution(long handle,int displayId,String displayKey,int width,int height,long requestId);
+    static native String matchDisplayResolution(String request);
+    private static native boolean nDisplayResolution(long handle,int displayId,String displayKey,int width,int height,
+            long requestId,boolean virtualFollow,int viewportScale,int scalePercent);
     private static native boolean nVideoSettings(long handle,int quality,int frameRate,int preference,long requestId);
     private static native boolean nAnnouncementRequest(long handle,byte[] data);
     private static native String nWake(long handle, String self, String command);

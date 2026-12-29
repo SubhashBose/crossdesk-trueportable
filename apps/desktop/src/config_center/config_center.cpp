@@ -402,16 +402,20 @@ int ConfigCenter::Load(LoadMode mode) {
       shortcut(shortcuts::ReleaseGallery, "shortcut_release_gallery"),
       shortcut(shortcuts::PreviousTab, "shortcut_previous_tab"),
       shortcut(shortcuts::NextTab, "shortcut_next_tab"),
-      shortcut(shortcuts::ToggleWindow, "shortcut_toggle_window")};
+      shortcut(shortcuts::ToggleWindow, "shortcut_toggle_window"),
+      shortcut(shortcuts::PrivacyUnlock, "shortcut_privacy_unlock"),
+      shortcut(shortcuts::CycleCursor, "shortcut_cycle_cursor")};
   const long disabled = ini_->GetLongValue(section_, "shortcut_disabled_mask", 0);
   local_shortcuts_.disabled = disabled > 0 ? disabled : 0;
   // Preserve existing custom shortcuts if an older profile already uses the new default.
+  for (auto action : {shortcuts::ToggleWindow, shortcuts::PrivacyUnlock, shortcuts::CycleCursor}) {
+    const auto active = LocalShortcuts();
+    for (int i = 0; i < action; ++i)
+      if (active[action] && active[i] == active[action]) local_shortcuts_.disabled.set(action);
+  }
   if (shortcuts::Conflict(LocalShortcuts())) {
-    local_shortcuts_.disabled.set(shortcuts::ToggleWindow);
-    if (shortcuts::Conflict(LocalShortcuts())) {
-      local_shortcuts_.bindings = shortcuts::kDefaults;
-      local_shortcuts_.disabled = disabled > 0 ? disabled : 0;
-    }
+    local_shortcuts_.bindings = shortcuts::kDefaults;
+    local_shortcuts_.disabled = disabled > 0 ? disabled : 0;
   }
 #ifdef _WIN32
   global_keyboard_hook_.store(ini_->GetBoolValue(section_, "global_keyboard_hook", true));
@@ -445,6 +449,8 @@ int ConfigCenter::Load(LoadMode mode) {
       section_, "auto_download_updates", kDefaultAutoDownloadUpdates);
   auto_install_updates_ = ini_->GetBoolValue(section_, "auto_install_updates", false);
 
+  confirm_file_transfer_close_ =
+      ini_->GetBoolValue(section_, "confirm_file_transfer_close", true);
   const char* file_transfer_save_path_value =
       ini_->GetValue(section_, "file_transfer_save_path", nullptr);
   if (file_transfer_save_path_value != nullptr &&
@@ -590,6 +596,7 @@ int ConfigCenter::Save() {
   ini_->SetBoolValue(section_, "auto_download_updates", auto_download_updates_);
   ini_->SetBoolValue(section_, "auto_install_updates", auto_install_updates_);
 
+  ini_->SetBoolValue(section_, "confirm_file_transfer_close", confirm_file_transfer_close_);
   ini_->SetValue(section_, "file_transfer_save_path",
                 file_transfer_save_path_.c_str());
 
@@ -1316,13 +1323,6 @@ bool ConfigCenter::IsPauseVideoWhenMinimized() const {
   return pause_video_when_minimized_.load();
 }
 
-int ConfigCenter::SetUseRemoteCursor(bool enabled) {
-  if (UseRemoteCursor() == enabled) return 0;
-  if (StoreValues({{"use_remote_cursor", enabled ? "true" : "false"}}) != 0) return -1;
-  use_remote_cursor_.store(enabled);
-  return 0;
-}
-
 int ConfigCenter::SetClipboardSyncEnabled(bool enabled) {
   if (IsClipboardSyncEnabled() == enabled) return 0;
   if (StoreValues({{"clipboard_sync_enabled", enabled ? "true" : "false"}}) != 0) return -1;
@@ -1384,6 +1384,8 @@ int ConfigCenter::SetLocalShortcuts(const shortcuts::Settings& settings) {
                    {"shortcut_previous_tab", std::to_string(values[shortcuts::PreviousTab])},
                    {"shortcut_next_tab", std::to_string(values[shortcuts::NextTab])},
                    {"shortcut_toggle_window", std::to_string(values[shortcuts::ToggleWindow])},
+                   {"shortcut_privacy_unlock", std::to_string(values[shortcuts::PrivacyUnlock])},
+                   {"shortcut_cycle_cursor", std::to_string(values[shortcuts::CycleCursor])},
                    {"shortcut_disabled_mask", std::to_string(settings.disabled.to_ulong())}}) != 0)
     return -1;
   local_shortcuts_ = settings;
@@ -1593,6 +1595,14 @@ bool ConfigCenter::IsPortableServicePromptSuppressed() const {
 
 std::string ConfigCenter::GetLastPresentedRelease() const {
   return last_presented_release_;
+}
+
+int ConfigCenter::SetConfirmFileTransferClose(bool enabled) {
+  if (confirm_file_transfer_close_ == enabled) return 0;
+  if (StoreValues({{"confirm_file_transfer_close", enabled ? "true" : "false"}}) != 0)
+    return -1;
+  confirm_file_transfer_close_ = enabled;
+  return 0;
 }
 
 int ConfigCenter::SetFileTransferSavePath(const std::string& path) {

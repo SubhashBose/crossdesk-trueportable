@@ -25,6 +25,9 @@ class PrivacyController {
   PrivacyController(const PrivacyController&) = delete;
   PrivacyController& operator=(const PrivacyController&) = delete;
   PrivacyStatus Snapshot() const;
+#ifdef __APPLE__
+  void MacPermissionsChanged();
+#endif
   void SetText(const PrivacyScreenText& text);
   void Enable(bool block_input, bool wait_for_recovery = false);
   void RejectCommand(const std::string& reason);
@@ -79,6 +82,7 @@ class PrivacyController {
   void WakeLocked();
   void SetState(PrivacyState state, const std::string& reason);
   void FailLocked(const std::string& reason);
+  bool WaitingForCaptureLocked() const;
   void EnableOnConnectionLocked();
   void DisableLocked();
   static uint64_t Now();

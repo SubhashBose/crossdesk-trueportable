@@ -143,6 +143,10 @@ bool GuiRuntime::HasActiveSession() {
 
 void GuiRuntime::InitializeViewerPreferences(RemoteSession& session, std::string device) {
   session.device_preference_key_ = std::move(device);
+  if (session.FilesOnly()) {
+    session.clipboard_sync_enabled_ = false;
+    return;
+  }
   session.clipboard_sync_enabled_ =
       config_center_->IsDeviceClipboardSyncEnabled(session.device_preference_key_);
   // Apply mute before the first audio subscription. DeskHub starts muted independently.
@@ -183,10 +187,84 @@ void GuiRuntime::UnmuteRemoteAudio(const std::shared_ptr<RemoteSession>& props) 
                         props->control_data_label_.c_str());
 }
 
-void GuiRuntime::HandleConnectionStatusChange() {
-  if (!IdConnectionsAllowed() || !signal_connected_ || !HasRegistration()) {
+#ifdef _WIN32
+void GuiRuntime::CloseDetachedPresence() {
+  detached_presence_retry_ = {};
+  if (!detached_presence_) return;
+  auto events = std::move(detached_presence_);
+  // Drain only these short signaling callbacks before the host can take the
+  // cache back. Socket teardown stays off the GUI thread.
+  events->Deactivate();
+  device_presence_cache_.SetSignalConnected(false);
+  need_to_send_recent_connections_ = true;
+  QueueIdClose([events] { MiniRtcDestroyPeer(&events->bound_peer_); }, events->presence_id_);
+}
+
+void GuiRuntime::UpdateDetachedPresence(bool other_session_online) {
+  if (!other_session_online || !DetachedHostFrontend() || !IdConnectionsAllowed() ||
+      !HasRegistration() || server_switching_ || !trusted_devices_ || !client_id_[0] ||
+      (recent_connection_ids_.empty() && gallery_presence_ids_.empty())) {
+    CloseDetachedPresence();
     return;
   }
+  const auto now = std::chrono::steady_clock::now();
+  if (detached_presence_) {
+    if (!detached_presence_->CurrentRegistration() ||
+        detached_presence_->presence_id_.compare(2, std::string::npos, client_id_) != 0) {
+      CloseDetachedPresence();
+    } else if (detached_presence_->presence_connected_) {
+      detached_presence_retry_ = now + kSignalRetryInterval;
+      return;
+    } else if (now >= detached_presence_retry_) {
+      // MiniRTC owns transport retries. Recover a terminal login or stalled setup.
+      CloseDetachedPresence();
+    } else {
+      return;
+    }
+  }
+  if (now < detached_presence_retry_ || !peer_events_->CurrentRegistration()) return;
+  const auto id = "C-" + std::string(client_id_);
+  if (FindIdPeerClose(id)) return;
+
+  // Use the same authenticated controller identity as outbound ID sessions.
+  // No media, incoming sessions, host commands or second device login.
+  auto events = std::make_shared<PeerEventHandler>(*this);
+  events->BindRegistration(config_center_->ActiveServer().Key(), registration_generation_.load());
+  events->presence_id_ = id;
+  MiniRtcParams params{};
+  std::memcpy(params.signal_server_ip, params_.signal_server_ip, sizeof(params.signal_server_ip));
+  params.signal_server_port = params_.signal_server_port;
+  params.user_id = events->presence_id_.c_str();
+  params.user_data = events.get();
+  params.on_signal_exchange = PeerEventHandler::OnSignalExchange;
+  params.on_signal_message = PeerEventHandler::OnSignalMessage;
+  params.on_signal_status = PeerEventHandler::OnSignalStatus;
+  events->BindPeer(config_center_->CreateIdPeer(&params, dll_log_path_.c_str(), preferred_video_codec_));
+  detached_presence_ = events;
+  if (!events->bound_peer_ || MiniRtcInitRegistration(events->bound_peer_,
+          [](const MiniRtcSessionSignal*, void*) { return -1; }) != 0) {
+    CloseDetachedPresence();
+    detached_presence_retry_ = now + kPresenceRefreshInterval;
+    LOG_WARN("Could not start device presence queries in another Windows session");
+    return;
+  }
+  detached_presence_retry_ = now + kSignalRetryInterval;
+  LOG_INFO("Started controller presence queries in another Windows session");
+}
+#endif
+
+void GuiRuntime::HandleConnectionStatusChange() {
+  if (!IdConnectionsAllowed() || !HasRegistration()) return;
+  MiniRtcPeerPtr* presence_peer = nullptr;
+  const char* user = client_id_;
+#ifdef _WIN32
+  if (detached_presence_) {
+    if (!detached_presence_->presence_connected_ || !DetachedHostFrontend()) return;
+    presence_peer = detached_presence_->bound_peer_;
+    user = detached_presence_->presence_id_.c_str();
+  }
+#endif
+  if (!presence_peer && !signal_connected_) return;
   const auto now = std::chrono::steady_clock::now();
   if (now - last_presence_request_attempt_at_ < kPresenceRetryInterval) {
     return;
@@ -199,9 +277,12 @@ void GuiRuntime::HandleConnectionStatusChange() {
   }
   last_presence_request_attempt_at_ = now;
   const auto message =
-      BuildDevicePresenceRequest(client_id_, recent_connection_ids_, true, {},
+      BuildDevicePresenceRequest(user, recent_connection_ids_, true, {},
                                  gallery_presence_ids_).dump();
-  if (SendRegistrationMessage(message.data(), message.size()) == 0) {
+  const int result = presence_peer
+      ? MiniRtcSendSignalMessage(presence_peer, message.data(), message.size())
+      : SendRegistrationMessage(message.data(), message.size());
+  if (result == 0) {
     next_presence_refresh_at_ = now + kPresenceRefreshInterval;
   } else {
     need_to_send_recent_connections_ = true;
@@ -270,9 +351,10 @@ void GuiRuntime::HandlePendingRejoins() {
     // report its result even when this device is absent from the presence
     // cache (for example, a newly added DeskHub device). A failed presence
     // probe has no auth callback and would leave the prompt validating forever.
+    // A shared viewer still needs its stream window if Join replaces the peer.
     ConnectTo(props->remote_id_, props->remote_password_, props->remember_password_, true,
-              {props->wall_managed_.load(), props->view_only_.load(), false,
-               props->recovery_from_});
+              {props->wall_managed_ && !props->stream_window_open_, props->view_only_.load(), false,
+               props->recovery_from_, props->purpose_});
   }
 }
 
@@ -378,6 +460,13 @@ void GuiRuntime::HandleServerControllerDisconnected(
   {
     std::unique_lock lock(connection_status_mutex_);
     connection_status_.erase(remote_id);
+    if (file_controllers_.erase(remote_id)) {
+      controller_connection_epochs_.erase(remote_id);
+      controller_hosts_.erase(remote_id);
+      controller_history_.erase(remote_id);
+      incoming_controllers_changed_ = true;
+      return;
+    }
     controller_connection_epochs_.erase(remote_id);
     controller_displays_.erase(remote_id);
     cursor_image_controllers_.erase(remote_id);
@@ -405,9 +494,7 @@ void GuiRuntime::HandleServerControllerDisconnected(
     codec_status_controllers_.erase(remote_id);
     privacy_sessions_.Disconnected(remote_id);
     for (const auto& [id, status] : connection_status_) {
-      if (status != MiniRtcConnectionConnected) {
-        continue;
-      }
+      if (status != MiniRtcConnectionConnected || file_controllers_.contains(id)) continue;
       has_connected_controller = true;
       if (remaining_controller_id.empty()) {
         remaining_controller_id = id;
@@ -842,6 +929,9 @@ void GuiRuntime::CloseServerController(const std::string& remote_id) {
 }
 
 void GuiRuntime::CloseConnectionPeer() {
+#ifdef _WIN32
+  CloseDetachedPresence();
+#endif
   signal_retry_at_ = {};
   if (!HasRegistration()) {
     announcements_.Reset();
@@ -1089,6 +1179,7 @@ int GuiRuntime::ConnectTo(const std::string& remote_id, const char* password,
         stale->history_password_revision_ == thumbnail_->PasswordRevision(remote_id);
     if (auth.retry_after > 0 || reopen_prompt) {
       if (interactive) {
+        if (!stale->FilesOnly()) stale->stream_window_open_ = true;
         connection_dialog_target_ = remote_id;
         show_connection_status_window_ = true;
       }
@@ -1109,6 +1200,7 @@ int GuiRuntime::ConnectTo(const std::string& remote_id, const char* password,
     if (interactive) {
       auto& queued = pending_reconnects_.at(remote_id);
       queued.mode.background = false;
+      if (!queued.mode.recovery_from) queued.mode.purpose = mode.purpose;
       queued.mode.view_only = queued.mode.recovery_from
           ? queued.mode.view_only || mode.view_only : mode.view_only;
       connection_dialog_target_ = remote_id;
@@ -1215,7 +1307,15 @@ int GuiRuntime::ConnectTo(const std::string& remote_id, const char* password,
         }
         memcpy(&props->params_, &params_, sizeof(MiniRtcParams));
         props->params_.user_id = props->local_id_.c_str();
-        props->params_.on_receive_video_frame = PeerEventHandler::OnReceiveVideoBuffer;
+        props->params_.on_renegotiation = nullptr;
+        if (mode.FilesOnly()) {
+          props->params_.enable_renegotiation = false;
+          props->params_.on_receive_video_frame = nullptr;
+          props->params_.on_receive_audio_buffer = nullptr;
+          props->params_.hardware_acceleration = false;
+        } else {
+          props->params_.on_receive_video_frame = PeerEventHandler::OnReceiveVideoBuffer;
+        }
         props->peer_events_ = std::make_shared<PeerEventHandler>(*this);
         props->peer_events_->BindIdViewer(remote_id);
         props->params_.user_data = props->peer_events_.get();
@@ -1233,17 +1333,21 @@ int GuiRuntime::ConnectTo(const std::string& remote_id, const char* password,
 
         MiniRtcSetIceFailureCallback(props->peer_, PeerEventHandler::OnIceFailure);
         MiniRtcSetDiagnosticDirectory(props->peer_, DiagnosticDirectory().c_str());
-        system_audio::Register(props->peer_, props->audio_label_.c_str());
-        MiniRtcAddAudioStream(props->peer_, kMicrophoneStream);
-        MiniRtcAddDataStream(props->peer_, props->data_label_.c_str(), false);
-        MiniRtcAddDataStream(props->peer_, props->mouse_label_.c_str(), true);
-        MiniRtcAddDataStream(props->peer_, kCursorImageStream, true);
-        MiniRtcAddDataStream(props->peer_, props->keyboard_label_.c_str(), true);
-        MiniRtcAddDataStream(props->peer_, props->control_data_label_.c_str(), true);
-        MiniRtcAddDataStream(props->peer_, props->file_label_.c_str(), true);
-        MiniRtcAddDataStream(props->peer_, props->file_feedback_label_.c_str(), true);
-        MiniRtcAddDataStream(props->peer_, props->clipboard_label_.c_str(), true);
-        MiniRtcAddDataStream(props->peer_, kClipboardFilesStream, true);
+        if (mode.FilesOnly()) {
+          RegisterFileStreams(props->peer_);
+        } else {
+          system_audio::Register(props->peer_, props->audio_label_.c_str());
+          MiniRtcAddAudioStream(props->peer_, kMicrophoneStream);
+          MiniRtcAddDataStream(props->peer_, props->data_label_.c_str(), false);
+          MiniRtcAddDataStream(props->peer_, props->mouse_label_.c_str(), true);
+          MiniRtcAddDataStream(props->peer_, kCursorImageStream, true);
+          MiniRtcAddDataStream(props->peer_, props->keyboard_label_.c_str(), true);
+          MiniRtcAddDataStream(props->peer_, props->control_data_label_.c_str(), true);
+          MiniRtcAddDataStream(props->peer_, props->file_label_.c_str(), true);
+          MiniRtcAddDataStream(props->peer_, props->file_feedback_label_.c_str(), true);
+          MiniRtcAddDataStream(props->peer_, props->clipboard_label_.c_str(), true);
+          MiniRtcAddDataStream(props->peer_, kClipboardFilesStream, true);
+        }
 
         props->connection_status_.store(MiniRtcConnectionConnecting);
 
@@ -1266,7 +1370,14 @@ int GuiRuntime::ConnectTo(const std::string& remote_id, const char* password,
 
   auto props = FindRemoteSession(remote_id);
   if (!props || props->closing_) return -1;
-  if (background) {
+  if (mode.FilesOnly()) {
+    // A wall connection may have won the race with a presence probe. In that
+    // case reuse it without promoting it to an interactive stream.
+    if (props->view_only_ || props->recovery_from_) return -1;
+    props->open_files_pending_ = true;
+  } else if (props->FilesOnly()) {
+    return -1;
+  } else if (background) {
     // This also covers reusing a foreground connection that is awaiting auth.
     props->wall_managed_ = true;
     MuteRemoteAudio(props);

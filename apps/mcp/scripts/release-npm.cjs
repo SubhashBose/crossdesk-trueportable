@@ -11,7 +11,7 @@ const lock = require('../package-lock.json');
 const cli = require('../../cli/package.json');
 const harness = require('../integrations/deepseek-harness/package.json');
 const platforms = require('../../cli/npm/platforms.json');
-const { compareVersions } = require('../../cli/scripts/release-npm.cjs');
+const { compareVersions, writeReleaseResult } = require('../../cli/scripts/release-npm.cjs');
 const registry = 'https://registry.npmjs.org/';
 const repository = 'kunkundi/crossdesk';
 
@@ -82,7 +82,7 @@ function collectPackage(directory, { version, nativeVersion }) {
   const integrity = `sha512-${crypto.createHash('sha512').update(fs.readFileSync(file)).digest('base64')}`;
   assert.equal(packed.integrity, integrity, 'Tarball integrity mismatch.');
   const files = new Map(packed.files.map((entry) => [entry.path, entry]));
-  for (const member of ['dist/main.js', 'dist/native.js', 'dist/harness.js', 'dist/harness-client.js',
+  for (const member of ['dist/main.js', 'dist/doctor.js', 'dist/native.js', 'dist/harness.js', 'dist/harness-client.js',
     'dist/viewer-browser.html', 'dist/viewer-apps.html', 'cordis.patch.yml', 'README.md', 'DEVELOPMENT.md', 'LICENSE'])
     assert(files.get(member)?.size > 0, `Missing or empty release file: ${member}`);
   assert(!packed.files.some((entry) => entry.path.startsWith('native/')), 'Universal package must not embed one platform binary.');
@@ -169,6 +169,7 @@ async function publishPackage(pkg, { tag, nativeVersion, dryRun }) {
         `--registry=${registry}`, '--fetch-retries=0', '--fetch-timeout=120000', '--provenance'], { stdio: 'inherit' });
       await waitForPackage(pkg, tag);
     }
+    writeReleaseResult([pkg], tag);
   }
   const report = `${dryRun ? 'Validated (no package published)' : 'Published and verified'} MCP ${pkg.version} with npm tag ${tag}.\n\n` +
     `Native CLI dependency: ${nativeVersion}${dryRun ? ' (registry availability not checked)' : ' (all five platforms verified)'}.\n\n` +
